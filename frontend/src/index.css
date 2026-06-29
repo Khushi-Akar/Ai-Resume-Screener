@@ -1,0 +1,17 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+:root {
+  --color-text-primary: #111827;
+  --color-text-secondary: #4b5563;
+  --color-text-tertiary: #9ca3af;
+  --color-background-primary: #ffffff;
+  --color-background-secondary: #f3f4f6;
+  --color-border-secondary: #e5e7eb;
+  --color-border-tertiary: #f3f4f6;
+}
+
+body {
+  @apply bg-gray-50 text-gray-900;
+}
