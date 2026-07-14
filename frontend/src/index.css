@@ -12,6 +12,16 @@
   --color-border-tertiary: #f3f4f6;
 }
 
+.dark {
+  --color-text-primary: #f9fafb;
+  --color-text-secondary: #d1d5db;
+  --color-text-tertiary: #9ca3af;
+  --color-background-primary: #1f2937;
+  --color-background-secondary: #111827;
+  --color-border-secondary: #374151;
+  --color-border-tertiary: #374151;
+}
+
 body {
-  @apply bg-gray-50 text-gray-900;
+  @apply bg-gray-50 text-gray-900 dark:bg-gray-900 dark:text-gray-100 transition-colors duration-200;
 }

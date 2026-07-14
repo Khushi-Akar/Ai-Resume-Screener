@@ -21,6 +21,7 @@ from services.conversational_interview import (
     start_interview,
     get_next_question,
     evaluate_full_interview,
+    FALLBACK_EVALUATION,
 )
 
 router = APIRouter(prefix="/api/conversation", tags=["conversation"])
@@ -236,10 +237,14 @@ async def evaluate_interview(session_id: int, db: Session = Depends(get_db)):
     if len(history) < 2:
         raise HTTPException(status_code=400, detail="Not enough conversation to evaluate")
 
-    evaluation = evaluate_full_interview(
-        conversation_history = history,
-        resume_text          = session.resume_text,
-        job_description      = session.job_description,
-    )
+    try:
+        evaluation = evaluate_full_interview(
+            conversation_history = history,
+            resume_text          = session.resume_text,
+            job_description      = session.job_description,
+        )
+    except Exception as e:
+        print(f"Evaluation failed: {e}")
+        evaluation = FALLBACK_EVALUATION
 
     return {"session_id": session_id, "evaluation": evaluation}

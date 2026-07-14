@@ -16,6 +16,7 @@ class UserResponse(BaseModel):
     id: int
     email: str
     created_at: datetime
+    email_notifications_enabled: bool
 
     class Config:
         from_attributes = True
@@ -42,6 +43,7 @@ class SkillAnalysis(BaseModel):
 class ScoreResponse(BaseModel):
     session_id: int
     fit_score: float
+    job_title: str
     matched_skills: List[str]
     missing_skills: List[str]
     summary: str
@@ -55,6 +57,7 @@ class ScoreResponse(BaseModel):
 class SessionHistoryItem(BaseModel):
     session_id: int
     fit_score: float
+    job_title: str
     matched_skills: List[str]
     missing_skills: List[str]
     summary: str

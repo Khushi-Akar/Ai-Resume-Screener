@@ -53,11 +53,13 @@ export const registerUser = async (email, password) => {
 // Resume API
 // ====================
 
-export const uploadAndScore = async (resumeFile, jobDescription) => {
+// jobTitle is required; jobDescription is optional (pass '' or undefined if not provided)
+export const uploadAndScore = async (resumeFile, jobTitle, jobDescription = '') => {
   const formData = new FormData();
 
   formData.append('resume', resumeFile);
-  formData.append('job_description', jobDescription);
+  formData.append('job_title', jobTitle);
+  formData.append('job_description', jobDescription || '');
 
   const response = await client.post(
     '/api/resume/upload-and-score',
@@ -118,6 +120,94 @@ export const getSessionSummary = async (sessionId) => {
     `/api/interview/session-summary/${sessionId}`
   );
 
+  return response.data;
+};
+
+// ====================
+// Quiz API
+// ====================
+
+export const generateQuizQuestions = async (category, difficulty, count = 5) => {
+  const response = await client.get('/api/quiz/generate', {
+    params: { category, difficulty, count }
+  });
+  return response.data;
+};
+
+export const submitQuizAnswer = async (questionId, answer, timeTakenSeconds) => {
+  const response = await client.post('/api/quiz/submit', {
+    question_id: questionId,
+    answer,
+    time_taken: timeTakenSeconds
+  });
+  return response.data;
+};
+
+export const getLeaderboard = async () => {
+  const response = await client.get('/api/quiz/leaderboard');
+  return response.data;
+};
+
+export const getMyStats = async () => {
+  const response = await client.get('/api/quiz/my-stats');
+  return response.data;
+};
+
+export const getResumeHistory = async (userId) => {
+  const response = await client.get(`/api/resume/history/${userId}`);
+  return response.data;
+};
+
+export const getResumeDiff = async (sessionIdA, sessionIdB) => {
+  const response = await client.get(`/api/resume/diff/${sessionIdA}/${sessionIdB}`);
+  return response.data;
+};
+
+export const getJobRecommendations = async (sessionId) => {
+  const response = await client.get(`/api/jobs/recommendations/${sessionId}`);
+  return response.data;
+};
+
+export const addJobPosting = async (title, company, description) => {
+  const response = await client.post('/api/jobs/add', {
+    title,
+    company,
+    description,
+  });
+  return response.data;
+};
+
+export const getAdminAnalytics = async () => {
+  const response = await client.get('/api/admin/analytics');
+  return response.data;
+};
+
+export const getResumePercentile = async (sessionId) => {
+  const response = await client.get(`/api/resume/percentile/${sessionId}`);
+  return response.data;
+};
+
+export const getInterviewPercentile = async (sessionId) => {
+  const response = await client.get(`/api/interview/percentile/${sessionId}`);
+  return response.data;
+};
+
+export const getRoleQuiz = async (sessionId) => {
+  const response = await client.get(`/api/quiz/role-quiz/${sessionId}`);
+  return response.data;
+};
+
+export const submitQuizAnswerDetailed = async (questionId, userAnswer, timeTakenSeconds) => {
+  const response = await client.post('/api/quiz/submit-answer', {
+    question_id: questionId,
+    user_answer: userAnswer,
+    time_taken_seconds: timeTakenSeconds
+  });
+  return response.data;
+};
+
+export const getSessionResults = async (sessionId) => {
+  const response = await client.get(`/api/quiz/session-results/${sessionId}`);
   return response.data;
 };
 

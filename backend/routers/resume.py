@@ -33,17 +33,27 @@ router = APIRouter(
 )
 def upload_and_score(
     resume: UploadFile = File(...),
-    job_description: str = Form(...),
+    job_title: str = Form(...),
+    job_description: str = Form(""),
     db: Session = Depends(get_db),
     current_user=Depends(get_current_user)
 ):
     """
-    Upload resume PDF and job description.
+    Upload resume PDF, job title (mandatory) and job description (optional).
     Extract resume text.
     Score resume using LLM.
     Generate interview questions.
     Save everything to database.
     """
+
+    job_title = (job_title or "").strip()
+    job_description = (job_description or "").strip()
+
+    if not job_title:
+        raise HTTPException(
+            status_code=400,
+            detail="Job title is required"
+        )
 
     # Read uploaded file
     file_bytes = resume.file.read()
@@ -68,6 +78,7 @@ def upload_and_score(
     try:
         score_data = score_resume(
             resume_text,
+            job_title,
             job_description
         )
 
@@ -82,6 +93,9 @@ def upload_and_score(
         ResumeSession.user_id == current_user.id
     ).order_by(ResumeSession.created_at.desc()).first()
 
+    parent_id = previous_session.id if previous_session else None
+    version_num = (previous_session.version + 1) if (previous_session and previous_session.version) else 1
+
     current_matched = score_data.get("matched_skills", [])
     current_missing = score_data.get("missing_skills", [])
     improved_skills = []
@@ -94,18 +108,20 @@ def upload_and_score(
         improved_skills = [skill for skill in current_matched if skill not in prev_matched]
         down_skills = [skill for skill in prev_matched if skill not in current_matched]
 
-
     # Save session
     session = ResumeSession(
         user_id=current_user.id,
         resume_text=resume_text,
+        job_title=job_title,
         job_description=job_description,
         fit_score=score_data.get("fit_score", 0),
         matched_skills=json.dumps(current_matched),
         missing_skills=json.dumps(current_missing),
         summary=score_data.get("summary", ""),
         mistakes=json.dumps(score_data.get("mistakes", [])),
-        recommendations=json.dumps(score_data.get("recommendations", []))
+        recommendations=json.dumps(score_data.get("recommendations", [])),
+        parent_session_id=parent_id,
+        version=version_num
     )
 
     db.add(session)
@@ -116,6 +132,7 @@ def upload_and_score(
     try:
         questions_data = generate_interview_questions(
             resume_text,
+            job_title,
             job_description,
             num_questions=1
         )
@@ -160,6 +177,7 @@ def upload_and_score(
     return ScoreResponse(
         session_id=session.id,
         fit_score=score_data.get("fit_score", 0),
+        job_title=session.job_title,
         matched_skills=current_matched,
         missing_skills=current_missing,
         summary=score_data.get("summary", ""),
@@ -243,6 +261,7 @@ def get_session_history(
         {
             "session_id": s.id,
             "fit_score": s.fit_score,
+            "job_title": s.job_title or "",
             "matched_skills": json.loads(s.matched_skills or '[]'),
             "missing_skills": json.loads(s.missing_skills or '[]'),
             "summary": s.summary,
@@ -250,3 +269,218 @@ def get_session_history(
         }
         for s in sessions
     ]
+
+
+import difflib
+
+@router.get("/history/{user_id}")
+def get_user_history(
+    user_id: int,
+    db: Session = Depends(get_db),
+    current_user=Depends(get_current_user)
+):
+    """
+    Get all resume sessions for a user ordered by upload date, with score trend data.
+    """
+    if current_user.id != user_id:
+        raise HTTPException(
+            status_code=403,
+            detail="Forbidden: You can only view your own history"
+        )
+
+    sessions = db.query(ResumeSession).filter(
+        ResumeSession.user_id == user_id
+    ).order_by(ResumeSession.created_at.desc()).all()
+
+    history_items = []
+    score_trend = []
+
+    for s in sessions:
+        history_items.append({
+            "session_id": s.id,
+            "version": s.version or 1,
+            "parent_session_id": s.parent_session_id,
+            "fit_score": s.fit_score or 0.0,
+            "created_at": s.created_at,
+            "summary": s.summary or "",
+            "matched_skills": json.loads(s.matched_skills or '[]'),
+            "missing_skills": json.loads(s.missing_skills or '[]'),
+            "job_title": s.job_title or "",
+            "job_description": s.job_description or ""
+        })
+
+    # Chronological sort for the trend graph
+    trend_sessions = sorted(sessions, key=lambda x: x.created_at)
+    for s in trend_sessions:
+        score_trend.append({
+            "date": s.created_at.strftime("%Y-%m-%d %H:%M") if s.created_at else "",
+            "score": s.fit_score or 0.0,
+            "version": s.version or 1
+        })
+
+    return {
+        "history": history_items,
+        "score_trend": score_trend
+    }
+
+
+@router.get("/diff/{session_id_a}/{session_id_b}")
+def get_resume_diff(
+    session_id_a: int,
+    session_id_b: int,
+    db: Session = Depends(get_db),
+    current_user=Depends(get_current_user)
+):
+    """
+    Compute text differences, score delta, and skills delta between two sessions.
+    """
+    session_a = db.query(ResumeSession).filter(ResumeSession.id == session_id_a).first()
+    session_b = db.query(ResumeSession).filter(ResumeSession.id == session_id_b).first()
+
+    if not session_a or not session_b:
+        raise HTTPException(
+            status_code=404,
+            detail="One or both sessions not found"
+        )
+
+    if session_a.user_id != current_user.id or session_b.user_id != current_user.id:
+        raise HTTPException(
+            status_code=403,
+            detail="Forbidden: You can only compare your own sessions"
+        )
+
+    # 1. Compute inline diff using SequenceMatcher (word-level)
+    words_a = (session_a.resume_text or "").split()
+    words_b = (session_b.resume_text or "").split()
+
+    matcher = difflib.SequenceMatcher(None, words_a, words_b)
+    inline_diff = []
+
+    for tag, i1, i2, j1, j2 in matcher.get_opcodes():
+        if tag == 'equal':
+            inline_diff.append({
+                "type": "equal",
+                "value": " ".join(words_a[i1:i2]) + " "
+            })
+        elif tag == 'delete':
+            inline_diff.append({
+                "type": "delete",
+                "value": " ".join(words_a[i1:i2]) + " "
+            })
+        elif tag == 'insert':
+            inline_diff.append({
+                "type": "insert",
+                "value": " ".join(words_b[j1:j2]) + " "
+            })
+        elif tag == 'replace':
+            inline_diff.append({
+                "type": "delete",
+                "value": " ".join(words_a[i1:i2]) + " "
+            })
+            inline_diff.append({
+                "type": "insert",
+                "value": " ".join(words_b[j1:j2]) + " "
+            })
+
+    # 2. Compute deltas
+    score_delta = (session_b.fit_score or 0.0) - (session_a.fit_score or 0.0)
+
+    skills_a_matched = set(json.loads(session_a.matched_skills or '[]'))
+    skills_b_matched = set(json.loads(session_b.matched_skills or '[]'))
+
+    skills_a_missing = set(json.loads(session_a.missing_skills or '[]'))
+    skills_b_missing = set(json.loads(session_b.missing_skills or '[]'))
+
+    matched_added = list(skills_b_matched - skills_a_matched)
+    matched_removed = list(skills_a_matched - skills_b_matched)
+
+    missing_added = list(skills_b_missing - skills_a_missing)
+    missing_removed = list(skills_a_missing - skills_b_missing)
+
+    return {
+        "version_a": session_a.version or 1,
+        "version_b": session_b.version or 1,
+        "score_a": session_a.fit_score or 0.0,
+        "score_b": session_b.fit_score or 0.0,
+        "score_delta": round(score_delta, 1),
+        "skills_delta": {
+            "matched_added": matched_added,
+            "matched_removed": matched_removed,
+            "missing_added": missing_added,
+            "missing_removed": missing_removed
+        },
+        "inline_diff": inline_diff
+    }
+
+
+@router.get("/percentile/{session_id}")
+def get_resume_percentile(
+    session_id: int,
+    db: Session = Depends(get_db),
+    current_user=Depends(get_current_user)
+):
+    """
+    Get percentile rank of this resume fit score compared to other candidates.
+    """
+    session = db.query(ResumeSession).filter(ResumeSession.id == session_id).first()
+    if not session:
+        raise HTTPException(
+            status_code=404,
+            detail="Session not found"
+        )
+        
+    if session.user_id != current_user.id:
+        raise HTTPException(
+            status_code=403,
+            detail="Forbidden: You can only view percentiles for your own session"
+        )
+        
+    target_score = session.fit_score or 0.0
+    target_jd = (session.job_description or "").lower()
+    target_title = (session.job_title or "").lower()
+
+    # Keyword match on job_title first (always present), fall back to job_description
+    keywords = ["python", "react", "frontend", "backend", "ml", "machine learning", "data scientist", "data engineer", "devops", "java", "golang"]
+    matched_keywords = [kw for kw in keywords if kw in target_jd or kw in target_title]
+
+    query = db.query(ResumeSession.fit_score).filter(ResumeSession.id != session_id)
+    is_filtered = False
+
+    from sqlalchemy import or_
+
+    # Prefer exact/similar job_title match when available
+    title_conditions = []
+    if target_title:
+        title_conditions.append(ResumeSession.job_title.ilike(f"%{target_title}%"))
+
+    if matched_keywords:
+        title_conditions += [ResumeSession.job_description.ilike(f"%{kw}%") for kw in matched_keywords]
+        title_conditions += [ResumeSession.job_title.ilike(f"%{kw}%") for kw in matched_keywords]
+
+    if title_conditions:
+        filtered_query = query.filter(or_(*title_conditions))
+
+        # Fallback to all sessions if matching pool is too small (< 3 other sessions)
+        if filtered_query.count() >= 3:
+            query = filtered_query
+            is_filtered = True
+            
+    compared_sessions = query.all()
+    other_scores = [row[0] for row in compared_sessions]
+    
+    total_compared = len(other_scores)
+    if total_compared == 0:
+        percentile = 100.0
+    else:
+        count_lower_or_equal = sum(1 for s in other_scores if s <= target_score)
+        percentile = (count_lower_or_equal / total_compared) * 100.0
+        
+    percentile = round(percentile, 1)
+    role_type = "similar roles" if is_filtered else "all roles"
+    comparison_sentence = f"You scored higher than {percentile}% of candidates for {role_type}."
+    
+    return {
+        "percentile": percentile,
+        "total_compared": total_compared,
+        "comparison_sentence": comparison_sentence
+    }

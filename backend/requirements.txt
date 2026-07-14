@@ -15,3 +15,5 @@ passlib[bcrypt]==1.7.4
 python-dotenv==1.0.1
 pydantic==2.7.4
 pydantic-settings==2.3.4
+apscheduler==3.10.4
+pydub==0.25.1

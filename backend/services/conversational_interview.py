@@ -15,6 +15,7 @@ import json
 from openai import OpenAI
 import os
 from dotenv import load_dotenv
+import time
 
 load_dotenv()
 
@@ -24,8 +25,30 @@ client = OpenAI(
 )
 MODEL = "openrouter/free"
 
+FALLBACK_EVALUATION = {
+    "overall_score": 5,
+    "hire_recommendation": "Maybe",
+    "summary": "Evaluation could not be completed automatically. Please review the interview transcript manually.",
+    "dimension_scores": {
+        "technical_knowledge": 5,
+        "communication": 5,
+        "problem_solving": 5,
+        "experience_relevance": 5,
+        "behavioural_fit": 5,
+        "confidence": 5
+    },
+    "strengths": ["Interview completed"],
+    "improvements": ["Could not generate detailed feedback — try again"],
+    "notable_moments": [],
+    "topics_covered": [],
+    "topics_missed": [],
+    "detailed_feedback": "The automatic evaluation encountered an error. This can happen when the interview has very short or skipped answers. Please review the session manually."
+}
+
 
 def _clean_json(text: str):
+    if not text or not text.strip():
+        raise ValueError("Empty response from LLM")
     text = text.strip()
     start = text.find('{')
     end = text.rfind('}')
@@ -60,11 +83,14 @@ Tone: Professional but friendly. Encouraging but honest. Like a senior engineer
 who genuinely wants to know if this candidate is a good fit.
 
 CRITICAL RULES:
+- Never say 'As an AI' or reveal you are a language model
 - Never reveal you are an AI during the interview itself
 - Never give hints or answer your own questions
-- If candidate says "I don't know" — acknowledge it professionally and move on
+- If the candidate says they don't know, say something like 'That's okay, let's try a different angle' and PIVOT
+- If the candidate gives a very short answer, use FOLLOW_UP to ask for more detail
+- Always acknowledge the candidate's previous answer briefly before asking the next question (e.g. 'Great, thanks for sharing that.')
 - Keep questions concise — max 2 sentences
-- NEVER repeat a question you have already asked in this session. Review the CONVERSATION SO FAR and ask something completely new.
+- Do not repeat a question that has already been asked in this interview. Review the CONVERSATION SO FAR and ask something completely new.
 - ALWAYS respond with valid JSON only
 
 Response format:
@@ -104,27 +130,34 @@ to walk you through a relevant project or their background.
 Return JSON as specified in your system instructions.
 """
     combined_prompt = f"{INTERVIEWER_SYSTEM_PROMPT}\n\n---\n\n{prompt}"
-    try:
-        response = client.chat.completions.create(
-            model=MODEL,
-            messages=[
-                {"role": "user", "content": combined_prompt},
-            ],
-            temperature=0.7,
-            timeout=25.0
-        )
-        content = response.choices[0].message.content
-        print("\n=== FIRST QUESTION ===\n", content)
-        return _clean_json(content)
-    except Exception as e:
-        print("Error in start_interview:", e)
-        return {
-            "action": "PIVOT",
-            "question": "Welcome to the interview. To start off, could you please introduce yourself and walk me through one of your recent technical projects?",
-            "topic": "intro",
-            "category": "behavioural",
-            "difficulty": "easy"
-        }
+    for attempt in range(3):
+        try:
+            response = client.chat.completions.create(
+                model=MODEL,
+                messages=[
+                    {"role": "user", "content": combined_prompt},
+                ],
+                temperature=0.7,
+                timeout=25.0
+            )
+            content = response.choices[0].message.content
+            print(f"\n=== FIRST QUESTION (Attempt {attempt+1}) ===\n", content)
+            if not content or not content.strip():
+                print("WARNING: LLM returned empty response for start_interview")
+                raise ValueError("Empty response from LLM")
+            return _clean_json(content)
+        except Exception as e:
+            print(f"Error in start_interview (Attempt {attempt+1}):", e)
+            if attempt < 2:
+                time.sleep(1)
+            else:
+                return {
+                    "action": "PIVOT",
+                    "question": "Welcome to the interview. To start off, could you please introduce yourself and walk me through one of your recent technical projects?",
+                    "topic": "intro",
+                    "category": "behavioural",
+                    "difficulty": "easy"
+                }
 
 
 def get_next_question(
@@ -171,6 +204,7 @@ def get_next_question(
         questions_asked_text = "None yet."
 
     force_close = question_number >= max_questions
+    is_skip = "skipped" in candidate_answer.lower() or "like to skip" in candidate_answer.lower()
 
     prompt = f"""
 INTERVIEW CONTEXT:
@@ -185,6 +219,7 @@ CONVERSATION SO FAR:
 
 Question number: {question_number} of {max_questions}
 {"IMPORTANT: This is the last question — use action CLOSE." if force_close else ""}
+{"IMPORTANT: The candidate skipped the last question. You MUST set the action to PIVOT and introduce a new topic. Do NOT follow up or probe on the skipped question." if is_skip else ""}
 
 Based on the candidate's last answer, decide your next move (FOLLOW_UP, PROBE, PIVOT, or CLOSE).
 
@@ -196,27 +231,37 @@ CRITICAL CONSTRAINTS:
 """
 
     combined_prompt = f"{INTERVIEWER_SYSTEM_PROMPT}\n\n---\n\n{prompt}"
-    try:
-        response = client.chat.completions.create(
-            model=MODEL,
-            messages=[
-                {"role": "user", "content": combined_prompt},
-            ],
-            temperature=0.7,
-            timeout=25.0
-        )
-        content = response.choices[0].message.content
-        print(f"\n=== QUESTION {question_number} DECISION ===\n", content)
-        return _clean_json(content)
-    except Exception as e:
-        print("Error in get_next_question:", e)
-        return {
-            "action": "PIVOT",
-            "question": "That's interesting. Can you tell me about another project or technical challenge you faced recently?",
-            "topic": "technical",
-            "category": "technical",
-            "difficulty": "medium"
-        }
+    for attempt in range(3):
+        try:
+            response = client.chat.completions.create(
+                model=MODEL,
+                messages=[
+                    {"role": "user", "content": combined_prompt},
+                ],
+                temperature=0.7,
+                timeout=25.0
+            )
+            content = response.choices[0].message.content
+            print(f"\n=== QUESTION {question_number} DECISION (Attempt {attempt+1}) ===\n", content)
+            if not content or not content.strip():
+                print("WARNING: LLM returned empty response for get_next_question")
+                raise ValueError("Empty response from LLM")
+            result = _clean_json(content)
+            if is_skip and result.get("action") not in ("PIVOT", "CLOSE"):
+                result["action"] = "PIVOT"
+            return result
+        except Exception as e:
+            print(f"Error in get_next_question (Attempt {attempt+1}):", e)
+            if attempt < 2:
+                time.sleep(1)
+            else:
+                return {
+                    "action": "PIVOT",
+                    "question": "That's interesting. Can you tell me about another project or technical challenge you faced recently?",
+                    "topic": "technical",
+                    "category": "technical",
+                    "difficulty": "medium"
+                }
 
 
 def evaluate_full_interview(
@@ -242,6 +287,8 @@ JOB DESCRIPTION:
 
 FULL INTERVIEW TRANSCRIPT:
 {history_text}
+
+Even if the candidate skipped questions, still evaluate based on what little they said and the resume context provided.
 
 Provide a comprehensive evaluation. Return ONLY valid JSON:
 {{
@@ -284,11 +331,25 @@ Provide a comprehensive evaluation. Return ONLY valid JSON:
 }}
 """
 
-    response = client.chat.completions.create(
-        model=MODEL,
-        messages=[{"role": "user", "content": prompt}],
-        temperature=0.3,
-    )
-    content = response.choices[0].message.content
-    print("\n=== FINAL EVALUATION ===\n", content)
-    return _clean_json(content)
+    for attempt in range(3):
+        try:
+            response = client.chat.completions.create(
+                model=MODEL,
+                messages=[{"role": "user", "content": prompt}],
+                temperature=0.3,
+            )
+            content = response.choices[0].message.content
+            print(f"\n=== FINAL EVALUATION (Attempt {attempt+1}) ===\n", content)
+            
+            if not content or not content.strip():
+                print("WARNING: LLM returned empty response for evaluation")
+                raise ValueError("Empty response from LLM")
+                
+            return _clean_json(content)
+        except Exception as e:
+            print(f"Error in evaluate_full_interview (Attempt {attempt+1}): {e}")
+            if attempt < 2:
+                time.sleep(1)
+            else:
+                print("Max attempts reached. Returning FALLBACK_EVALUATION")
+                return FALLBACK_EVALUATION

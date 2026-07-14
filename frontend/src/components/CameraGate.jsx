@@ -68,7 +68,6 @@ export default function CameraGate({ onReady, questions = [], voiceError = '' })
     face:        null,
   });
   const [modelsLoaded, setModelsLoaded] = useState(false);
-  const [countdown, setCountdown]       = useState(null); // 3-2-1 before starting
 
   // Load face-api models silently
   useEffect(() => {
@@ -217,57 +216,11 @@ export default function CameraGate({ onReady, questions = [], voiceError = '' })
     setStep('ready');
   };
 
-  // ── Countdown then call onReady ─────────────────────────────────────────────
-  const beginCountdown = () => {
-    setCountdown(3);
-  };
-
-  useEffect(() => {
-    if (countdown === null) return;
-    if (countdown === 0) {
-      const camStream = streamRef.current;
-      const scrStream = screenStreamRef.current;
-      // Nullify the refs so the cleanup function doesn't stop the active tracks
-      streamRef.current = null;
-      screenStreamRef.current = null;
-      onReady(camStream, scrStream);
-      return;
-    }
-    const t = setTimeout(() => setCountdown(n => n - 1), 1000);
-    return () => clearTimeout(t);
-  }, [countdown, onReady]);
-
   // ── Cleanup ─────────────────────────────────────────────────────────────────
   useEffect(() => () => {
     streamRef.current?.getTracks().forEach(t => t.stop());
     screenStreamRef.current?.getTracks().forEach(t => t.stop());
   }, []);
-
-  // ── COUNTDOWN SCREEN ─────────────────────────────────────────────────────────
-  if (countdown !== null) {
-    return (
-      <div style={{
-        position: 'fixed', inset: 0, background: 'rgba(8,8,18,0.92)',
-        display: 'flex', flexDirection: 'column',
-        alignItems: 'center', justifyContent: 'center', zIndex: 9999,
-      }}>
-        <style>{`
-          @keyframes pop { from { transform: scale(2); opacity: 0; } to { transform: scale(1); opacity: 1; } }
-        `}</style>
-        <div style={{
-          fontSize: countdown > 0 ? 120 : 72,
-          fontWeight: 700, color: '#fff', lineHeight: 1,
-          animation: 'pop .5s ease-out',
-          key: countdown,
-        }}>
-          {countdown > 0 ? countdown : 'Go!'}
-        </div>
-        <p style={{ color: 'rgba(255,255,255,0.45)', fontSize: 16, marginTop: 20 }}>
-          {countdown > 0 ? 'Interview starting...' : 'Good luck!'}
-        </p>
-      </div>
-    );
-  }
 
 
   return (
@@ -401,25 +354,18 @@ export default function CameraGate({ onReady, questions = [], voiceError = '' })
         </div>
       )}
 
-      {questions.length === 0 && step !== 'intro' && (
-        <div style={{
-          background: '#FCEBEB', border: '0.5px solid #F5BABA',
-          borderRadius: 10, padding: '12px 16px', marginBottom: 16,
-          fontSize: 13, color: '#791F1F', textAlign: 'center'
-        }}>
-          <i className="ti ti-alert-circle" aria-hidden="true" style={{ marginRight: 6 }}/>
-          {voiceError || "Loading interview questions from backend... Please wait."}
-        </div>
-      )}
-
       {step === 'ready' && (
         <button 
-          onClick={beginCountdown} 
-          disabled={questions.length === 0}
-          style={btnStyle(questions.length > 0 ? '#1D9E75' : '#ccc', questions.length > 0 ? 'pointer' : 'not-allowed')}
+          onClick={() => {
+            const camStream = streamRef.current;
+            streamRef.current = null;
+            screenStreamRef.current = null;
+            onReady(camStream);
+          }}
+          style={btnStyle('#1D9E75')}
         >
           <i className="ti ti-player-play" aria-hidden="true" style={{ marginRight: 6 }} />
-          {questions.length > 0 ? 'All checks passed — start interview' : 'Waiting for questions...'}
+          Start interview
         </button>
       )}
 

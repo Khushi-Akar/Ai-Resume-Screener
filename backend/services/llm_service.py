@@ -28,15 +28,47 @@ def _clean_json_response(text: str):
     return json.loads(text)
 
 
+def _job_context_block(job_title: str, job_description: str) -> str:
+    """
+    Builds the "what role is this for" block used in prompts.
+    If a real JD was pasted, use it (most specific signal).
+    Otherwise fall back to just the job title so the LLM scores
+    against typical expectations for that role.
+    """
+    job_description = (job_description or "").strip()
+    job_title = (job_title or "").strip()
+
+    if job_description:
+        return f"""JOB TITLE:
+{job_title}
+
+JOB DESCRIPTION:
+{job_description}"""
+
+    return f"""JOB TITLE:
+{job_title}
+
+JOB DESCRIPTION:
+No job description was provided. Evaluate the resume against the
+general, typical responsibilities, skills, and expectations for a
+"{job_title}" role at a mainstream tech company. Infer a reasonable
+set of required and nice-to-have skills for this role yourself
+before scoring."""
+
+
 # =====================================================
 # Resume Scoring
 # =====================================================
-def score_resume(resume_text: str, job_description: str) -> dict:
+def score_resume(resume_text: str, job_title: str, job_description: str = "") -> dict:
+
+    job_context = _job_context_block(job_title, job_description)
 
     prompt = f"""
 You are an expert ATS (Applicant Tracking System) and career coach.
 
-Analyze the resume against the job description.
+Analyze the resume against the target role below. If a full job description
+is given, prioritize its specific requirements. If only a job title is given,
+use your knowledge of what that role typically requires.
 
 RULES:
 - fit_score must be between 0 and 100
@@ -79,8 +111,7 @@ Return exactly:
 RESUME:
 {resume_text}
 
-JOB DESCRIPTION:
-{job_description}
+{job_context}
 """
 
     try:
@@ -138,14 +169,20 @@ JOB DESCRIPTION:
 # =====================================================
 def generate_interview_questions(
     resume_text: str,
-    job_description: str,
+    job_title: str,
+    job_description: str = "",
     num_questions: int = 8
 ):
+
+    job_context = _job_context_block(job_title, job_description)
 
     prompt = f"""
 You are an expert technical interviewer.
 
-Generate exactly {num_questions} interview questions.
+Generate exactly {num_questions} interview questions for the target role below.
+If a full job description is given, base questions on its specific requirements.
+If only a job title is given, base questions on the typical skills and
+responsibilities expected for that role.
 
 Return ONLY valid JSON.
 
@@ -177,8 +214,7 @@ Rules:
 RESUME:
 {resume_text[:2000]}
 
-JOB DESCRIPTION:
-{job_description[:1500]}
+{job_context[:1700]}
 """
 
     try:

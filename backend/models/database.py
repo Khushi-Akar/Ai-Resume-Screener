@@ -6,7 +6,8 @@ from sqlalchemy import (
     Float,
     DateTime,
     Text,
-    ForeignKey
+    ForeignKey,
+    Boolean
 )
 from sqlalchemy.orm import declarative_base, sessionmaker, relationship
 from datetime import datetime
@@ -43,6 +44,8 @@ class User(Base):
     email = Column(String, unique=True, index=True, nullable=False)
     hashed_password = Column(String, nullable=False)
     created_at = Column(DateTime, default=datetime.utcnow)
+    is_admin = Column(Boolean, default=False)
+    email_notifications_enabled = Column(Boolean, default=True)
 
     sessions = relationship(
         "ResumeSession",
@@ -62,6 +65,13 @@ class ResumeSession(Base):
         ForeignKey("users.id")
     )
 
+    version = Column(Integer, default=1)
+    parent_session_id = Column(
+        Integer,
+        ForeignKey("resume_sessions.id"),
+        nullable=True
+    )
+
     resume_text = Column(Text)
     job_description = Column(Text)
 
@@ -73,6 +83,7 @@ class ResumeSession(Base):
     summary = Column(Text)
     mistakes = Column(Text, nullable=True)
     recommendations = Column(Text, nullable=True)
+    job_title = Column(String, nullable=False, default="")
 
     created_at = Column(
         DateTime,
@@ -131,6 +142,7 @@ def get_db():
 
 
 def create_tables():
+    import models.quiz_models
     Base.metadata.create_all(bind=engine)
     # Check if mistakes column exists in resume_sessions table
     from sqlalchemy import inspect
@@ -142,6 +154,12 @@ def create_tables():
     if 'recommendations' not in columns:
         with engine.begin() as conn:
             conn.execute(text("ALTER TABLE resume_sessions ADD COLUMN recommendations TEXT"))
+    if 'version' not in columns:
+        with engine.begin() as conn:
+            conn.execute(text("ALTER TABLE resume_sessions ADD COLUMN version INTEGER DEFAULT 1"))
+    if 'parent_session_id' not in columns:
+        with engine.begin() as conn:
+            conn.execute(text("ALTER TABLE resume_sessions ADD COLUMN parent_session_id INTEGER REFERENCES resume_sessions(id)"))
     q_columns = [col['name'] for col in inspector.get_columns('interview_questions')]
     if 'strengths' not in q_columns:
         with engine.begin() as conn:
@@ -149,4 +167,25 @@ def create_tables():
     if 'improvements' not in q_columns:
         with engine.begin() as conn:
             conn.execute(text("ALTER TABLE interview_questions ADD COLUMN improvements TEXT"))
+            
+    # Migration for users table
+    u_columns = [col['name'] for col in inspector.get_columns('users')]
+    if 'is_admin' not in u_columns:
+        with engine.begin() as conn:
+            conn.execute(text("ALTER TABLE users ADD COLUMN is_admin BOOLEAN DEFAULT 0"))
+    if 'email_notifications_enabled' not in u_columns:
+        with engine.begin() as conn:
+            conn.execute(text("ALTER TABLE users ADD COLUMN email_notifications_enabled BOOLEAN DEFAULT 1"))
+
+    # Migration for quiz_questions table
+    qq_columns = [col['name'] for col in inspector.get_columns('quiz_questions')]
+    if 'session_id' not in qq_columns:
+        with engine.begin() as conn:
+            conn.execute(text("ALTER TABLE quiz_questions ADD COLUMN session_id INTEGER REFERENCES resume_sessions(id)"))
+    if 'question_type' not in qq_columns:
+        with engine.begin() as conn:
+            conn.execute(text("ALTER TABLE quiz_questions ADD COLUMN question_type TEXT"))
+    if 'time_limit' not in qq_columns:
+        with engine.begin() as conn:
+            conn.execute(text("ALTER TABLE quiz_questions ADD COLUMN time_limit INTEGER"))
 

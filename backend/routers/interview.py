@@ -1,5 +1,6 @@
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, UploadFile, File
 from sqlalchemy.orm import Session
+from sqlalchemy import func
 from typing import List
 import json
 from models.database import get_db, ResumeSession, InterviewQuestion
@@ -188,3 +189,113 @@ async def get_session_summary(session_id: int, db: Session = Depends(get_db)):
             for q in questions
         ]
     }
+
+
+@router.get("/percentile/{session_id}")
+def get_interview_percentile(
+    session_id: int,
+    db: Session = Depends(get_db)
+):
+    """
+    Compute interview percentile rank of this session's overall score against all other sessions.
+    """
+    # 1. Get target average score (standard or conversational turns)
+    target_q_scores = db.query(InterviewQuestion.answer_score).filter(
+        InterviewQuestion.session_id == session_id,
+        InterviewQuestion.answer_score.isnot(None)
+    ).all()
+    
+    is_conversational = False
+    if target_q_scores:
+        target_avg = sum(s[0] for s in target_q_scores) / len(target_q_scores)
+    else:
+        # Check ConversationTurn from conversational_router
+        try:
+            from routers.conversational_router import ConversationTurn
+            target_t_scores = db.query(ConversationTurn.answer_score).filter(
+                ConversationTurn.session_id == session_id,
+                ConversationTurn.role == "candidate",
+                ConversationTurn.answer_score.isnot(None)
+            ).all()
+            if not target_t_scores:
+                return {
+                    "percentile": 100.0,
+                    "total_compared": 0,
+                    "comparison_sentence": "No comparative interview scores found yet."
+                }
+            target_avg = sum(s[0] for s in target_t_scores) / len(target_t_scores)
+            is_conversational = True
+        except ImportError:
+            return {
+                "percentile": 100.0,
+                "total_compared": 0,
+                "comparison_sentence": "No comparative interview scores found yet."
+            }
+            
+    # 2. Get averages of other sessions
+    other_averages = []
+    if not is_conversational:
+        other_sessions = db.query(
+            InterviewQuestion.session_id,
+            func.avg(InterviewQuestion.answer_score)
+        ).filter(
+            InterviewQuestion.session_id != session_id,
+            InterviewQuestion.answer_score.isnot(None)
+        ).group_by(InterviewQuestion.session_id).all()
+        other_averages = [row[1] for row in other_sessions]
+    else:
+        try:
+            from routers.conversational_router import ConversationTurn
+            other_sessions = db.query(
+                ConversationTurn.session_id,
+                func.avg(ConversationTurn.answer_score)
+            ).filter(
+                ConversationTurn.session_id != session_id,
+                ConversationTurn.role == "candidate",
+                ConversationTurn.answer_score.isnot(None)
+            ).group_by(ConversationTurn.session_id).all()
+            other_averages = [row[1] for row in other_sessions]
+        except Exception:
+            pass
+            
+    total_compared = len(other_averages)
+    if total_compared == 0:
+        percentile = 100.0
+    else:
+        count_lower_or_equal = sum(1 for s in other_averages if s <= target_avg)
+        percentile = (count_lower_or_equal / total_compared) * 100.0
+        
+    percentile = round(percentile, 1)
+    
+    return {
+        "percentile": percentile,
+        "total_compared": total_compared,
+        "comparison_sentence": f"Your answers scored higher than {percentile}% of candidates."
+    }
+
+
+@router.post("/transcribe")
+async def transcribe_audio(file: UploadFile = File(...)):
+    """
+    Transcribe uploaded audio file using OpenRouter's audio transcription (Whisper).
+    """
+    try:
+        content = await file.read()
+        
+        from io import BytesIO
+        audio_file = BytesIO(content)
+        audio_file.name = file.filename or "audio.webm"
+        
+        from services.llm_service import client
+        
+        transcription = client.audio.transcriptions.create(
+            model="openai/whisper-large-v3",
+            file=audio_file
+        )
+        
+        transcript = transcription.text
+        return {"transcript": transcript}
+        
+    except Exception as e:
+        print("AUDIO TRANSCRIPTION ERROR:", e)
+        return {"transcript": "", "error": f"transcription failed: {str(e)}"}
