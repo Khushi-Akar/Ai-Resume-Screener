@@ -11,23 +11,7 @@ import { useState, useEffect, useRef, useCallback } from 'react';
 import { useParams, useNavigate } from 'react-router-dom';
 import CameraGate from '../components/CameraGate';
 
-// ── API calls ────────────────────────────────────────────────────────────────
-const API = 'http://localhost:8000';
-
-const api = {
-  startConversation: (sessionId, signal) =>
-    fetch(`${API}/api/conversation/start/${sessionId}`, { method: 'POST', signal }).then(r => r.json()),
-
-  submitAnswer: (sessionId, answer) =>
-    fetch(`${API}/api/conversation/respond/${sessionId}`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ answer }),
-    }).then(r => r.json()),
-
-  evaluate: (sessionId) =>
-    fetch(`${API}/api/conversation/evaluate/${sessionId}`, { method: 'POST' }).then(r => r.json()),
-};
+import { startConversation, respondToConversation, evaluateConversation } from '../api/client';
 
 // ── Constants ────────────────────────────────────────────────────────────────
 const PHASE = {
@@ -367,7 +351,6 @@ export default function ConversationalInterview() {
     }
   }, [phase]);
 
-  // ── Submit Answer ──────────────────────────────────────────────────────────
   const handleSubmit = useCallback(async () => {
     if (!typedAnswer.trim() || !currentQ) return;
     const answer = typedAnswer.trim();
@@ -376,12 +359,12 @@ export default function ConversationalInterview() {
     setError('');
 
     try {
-      const result = await api.submitAnswer(sessionId, answer);
+      const result = await respondToConversation(sessionId, answer);
 
       if (result.is_last || result.action === 'CLOSE') {
         setPhase(PHASE.EVALUATING);
         try {
-          const evalResult = await api.evaluate(sessionId);
+          const evalResult = await evaluateConversation(sessionId);
           setEvaluation(evalResult);
         } catch(e) {
           setEvaluation(null);
@@ -414,11 +397,11 @@ export default function ConversationalInterview() {
     setTypedAnswer('');
     setPhase(PHASE.SUBMITTING);
     try {
-      const result = await api.submitAnswer(sessionId, "I'd like to skip this question.");
+      const result = await respondToConversation(sessionId, "I'd like to skip this question.");
       if (result.is_last || result.action === 'CLOSE') {
         setPhase(PHASE.EVALUATING);
         try {
-          const e = await api.evaluate(sessionId);
+          const e = await evaluateConversation(sessionId);
           setEvaluation(e);
         } catch(e) {}
         setPhase(PHASE.DONE);
@@ -444,7 +427,7 @@ export default function ConversationalInterview() {
     const timeout = setTimeout(() => controller.abort(), 30000); // 30 second timeout
 
     try {
-      const result = await api.startConversation(sessionId, controller.signal);
+      const result = await startConversation(sessionId, controller.signal);
       clearTimeout(timeout);
       console.log('Got first question:', result);
 

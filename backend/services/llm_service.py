@@ -452,3 +452,149 @@ INTERVIEW HISTORY:
     except Exception as e:
         print("CONVERSATIONAL NEXT QUESTION ERROR:", e)
         return {"done": True, "next_question": None}
+
+
+# =====================================================
+# ATS-Friendly Resume Rewrite
+# =====================================================
+def rewrite_resume_for_ats(
+    resume_text: str,
+    job_title: str,
+    job_description: str,
+    mistakes: list,
+    missing_skills: list,
+    recommendations: list
+) -> dict:
+    """
+    Rewrites the resume into a clean, ATS-friendly structured format,
+    fixing the specific mistakes already flagged for this session.
+
+    IMPORTANT: the model is explicitly instructed not to invent skills,
+    employers, dates, or achievements that aren't evidenced in the
+    original resume text. It may only rephrase, reformat, quantify
+    vague statements the person already made, and correct grammar/
+    spelling/formatting/consistency issues.
+    """
+
+    job_description = (job_description or "").strip()
+    job_title = (job_title or "").strip()
+
+    job_line = f'Target role: "{job_title}"'
+    if job_description:
+        job_line += f"\nJob description:\n{job_description[:1500]}"
+    else:
+        job_line += "\n(No job description provided — optimize generally for this role title.)"
+
+    prompt = f"""
+You are an expert resume writer and ATS (Applicant Tracking System) optimization specialist.
+
+Rewrite the candidate's resume below into a clean, single-column, ATS-friendly
+structure, fixing ONLY the following previously identified issues:
+
+MISTAKES TO FIX:
+{json.dumps(mistakes)}
+
+SUGGESTED IMPROVEMENTS TO APPLY (phrasing/structure only, see hard rule below):
+{json.dumps(recommendations)}
+
+SKILLS THE JOB WANTS THAT ARE CURRENTLY MISSING (for awareness only):
+{json.dumps(missing_skills)}
+
+{job_line}
+
+HARD RULES — DO NOT VIOLATE:
+- NEVER invent work experience, job titles, companies, employment dates, degrees,
+  certifications, or skills the candidate did not already mention in their
+  original resume text. This is a real person's job application; fabricated
+  claims constitute resume fraud and are strictly forbidden.
+- You MAY rephrase vague bullet points to be more specific, action-oriented,
+  and outcome-focused, but only using information already present or clearly
+  implied in the original resume.
+- You MAY reorganize sections, fix grammar/spelling, standardize date formats,
+  remove redundant phrasing, and improve clarity.
+- You MAY add a bullet suggesting the candidate consider developing a missing
+  skill only inside a note field, never inside the resume content itself.
+- If a bullet lacks quantification and no real number is available in the
+  source text, improve its clarity and impact wording instead of inventing
+  a fake statistic.
+- Use plain, single-column, ATS-safe structure only: no tables, no columns,
+  no graphics, no icons, no text boxes.
+- Return ONLY valid JSON. No markdown. No explanations outside the JSON.
+
+Return exactly this schema:
+{{
+  "full_name": "Jane Doe",
+  "contact_line": "jane.doe@email.com | +1 555 123 4567 | linkedin.com/in/janedoe | City, State",
+  "summary": "2-3 sentence professional summary tailored to the target role, based only on real experience in the resume.",
+  "skills": ["Python", "SQL", "..."],
+  "experience": [
+    {{
+      "title": "Software Engineer",
+      "company": "Acme Corp",
+      "dates": "Jun 2022 - Present",
+      "bullets": ["Improved API response time by refactoring core query logic", "..."]
+    }}
+  ],
+  "education": [
+    {{
+      "degree": "B.Tech in Computer Science",
+      "institution": "XYZ University",
+      "dates": "2019 - 2023"
+    }}
+  ],
+  "projects": [
+    {{
+      "name": "Project Name",
+      "bullets": ["Brief outcome-focused bullet"]
+    }}
+  ],
+  "certifications": ["Certification name, if any were in the original resume"],
+  "improvement_note": "One short sentence noting any skills from the job description the candidate could genuinely add to this resume once they gain that experience — not claimed as current skills."
+}}
+
+If a section (projects, certifications) has no content in the original resume, return it as an empty list.
+
+ORIGINAL RESUME TEXT:
+{resume_text}
+"""
+
+    try:
+        response = client.chat.completions.create(
+            model=MODEL,
+            messages=[
+                {
+                    "role": "user",
+                    "content": prompt
+                }
+            ],
+            temperature=0.2,
+            timeout=30.0,
+        )
+
+        content = response.choices[0].message.content
+
+        print("\n===== RESUME REWRITE RAW =====")
+        try:
+            print(content)
+        except UnicodeEncodeError:
+            print(content.encode('ascii', errors='replace').decode('ascii'))
+        print("===============================\n")
+
+        result = _clean_json_response(content)
+
+        result.setdefault("full_name", "")
+        result.setdefault("contact_line", "")
+        result.setdefault("summary", "")
+        result.setdefault("skills", [])
+        result.setdefault("experience", [])
+        result.setdefault("education", [])
+        result.setdefault("projects", [])
+        result.setdefault("certifications", [])
+        result.setdefault("improvement_note", "")
+
+        return result
+
+    except Exception as e:
+        print("RESUME REWRITE ERROR:", e)
+        raise
+

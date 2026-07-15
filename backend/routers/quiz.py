@@ -1,6 +1,6 @@
 from fastapi import APIRouter, Depends, HTTPException, status
 from sqlalchemy.orm import Session
-from sqlalchemy import func, text, Integer
+from sqlalchemy import func, text, Integer, cast, Date
 from typing import List, Optional
 from pydantic import BaseModel
 from datetime import datetime, date, timedelta
@@ -10,6 +10,14 @@ from models.database import get_db, User, ResumeSession
 from models.quiz_models import QuizQuestion, QuizAttempt
 from routers.auth import get_current_user
 from services.quiz_generator import generate_quiz_questions, evaluate_dsa_code_with_llm
+from sqlalchemy.ext.compiler import compiles
+from sqlalchemy.sql.expression import Cast
+
+@compiles(Cast, 'sqlite')
+def compile_cast_sqlite(element, compiler, **kw):
+    if isinstance(element.type, Date):
+        return f"date({compiler.process(element.clause, **kw)})"
+    return compiler.visit_cast(element, **kw)
 
 router = APIRouter(prefix="/api/quiz", tags=["quiz"])
 
@@ -94,24 +102,24 @@ async def generate_quiz(
     if difficulty not in ['easy', 'medium', 'hard']:
         raise HTTPException(status_code=400, detail="Invalid difficulty. Use 'easy', 'medium', 'hard'.")
 
-    # Generate questions from LLM
-    raw_questions, _ = generate_quiz_questions(category, difficulty, count)
+    # Generate questions from LLM using generic placeholders
+    selected_questions, _ = generate_quiz_questions("", "", count=count, category=category, difficulty=difficulty)
     
     questions_to_return = []
     
-    for q_data in raw_questions:
+    for q_data in selected_questions:
         options_json = json.dumps(q_data.get("options")) if q_data.get("options") else None
         
         db_question = QuizQuestion(
             category=category,
-            difficulty=difficulty,
+            difficulty=q_data.get("difficulty", difficulty),
             question_text=q_data["question_text"],
             options=options_json,
             correct_answer=str(q_data["correct_answer"]),
             explanation=q_data.get("explanation", ""),
             topic=q_data.get("topic", "general"),
             question_type="text" if category == "dsa" else "mcq",
-            time_limit=120 if category == "dsa" else 60
+            time_limit=q_data.get("time_limit", 120 if category == "dsa" else 60)
         )
         db.add(db_question)
         db.commit()
@@ -383,12 +391,23 @@ async def get_my_stats(
             "accuracy": round(cat_acc, 1)
         }
 
-    unique_dates_query = db.query(func.strftime('%Y-%m-%d', QuizAttempt.created_at))\
+    unique_dates_query = db.query(cast(QuizAttempt.created_at, Date))\
                            .filter(QuizAttempt.user_id == current_user.id, QuizAttempt.is_correct == True)\
                            .distinct()\
-                           .order_by(func.strftime('%Y-%m-%d', QuizAttempt.created_at).desc()).all()
+                           .order_by(cast(QuizAttempt.created_at, Date).desc()).all()
     
-    unique_dates = [datetime.strptime(row[0], "%Y-%m-%d").date() for row in unique_dates_query]
+    unique_dates = []
+    for row in unique_dates_query:
+        d = row[0]
+        if isinstance(d, str):
+            d = datetime.strptime(d, "%Y-%m-%d").date()
+        elif isinstance(d, datetime):
+            d = d.date()
+        elif d is not None:
+            # It's already a date object or equivalent
+            pass
+        if d:
+            unique_dates.append(d)
 
     streak = 0
     today = date.today()

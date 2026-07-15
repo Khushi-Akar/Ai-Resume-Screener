@@ -17,3 +17,4 @@ pydantic==2.7.4
 pydantic-settings==2.3.4
 apscheduler==3.10.4
 pydub==0.25.1
+reportlab==4.2.2

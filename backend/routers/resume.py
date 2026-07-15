@@ -1,6 +1,8 @@
 from fastapi import APIRouter, UploadFile, File, Form, Depends, HTTPException
+from fastapi.responses import StreamingResponse
 from sqlalchemy.orm import Session
 import json
+import io
 
 from routers.auth import get_current_user
 from models.database import (
@@ -18,8 +20,11 @@ from services.pdf_parser import (
 
 from services.llm_service import (
     score_resume,
-    generate_interview_questions
+    generate_interview_questions,
+    rewrite_resume_for_ats
 )
+
+from services.resume_pdf_generator import generate_ats_pdf
 
 router = APIRouter(
     prefix="/api/resume",
@@ -484,3 +489,73 @@ def get_resume_percentile(
         "total_compared": total_compared,
         "comparison_sentence": comparison_sentence
     }
+
+
+@router.get("/session/{session_id}/download-fixed-resume")
+def download_fixed_resume(
+    session_id: int,
+    db: Session = Depends(get_db),
+    current_user=Depends(get_current_user)
+):
+    """
+    Rewrites the resume for this session into a clean ATS-friendly format,
+    fixing the previously identified mistakes, and returns it as a PDF.
+    """
+    session = db.query(ResumeSession).filter(ResumeSession.id == session_id).first()
+
+    if not session:
+        raise HTTPException(
+            status_code=404,
+            detail="Session not found"
+        )
+
+    if session.user_id != current_user.id:
+        raise HTTPException(
+            status_code=403,
+            detail="Forbidden: You can only download your own resume"
+        )
+
+    if not session.resume_text or len(session.resume_text.strip()) == 0:
+        raise HTTPException(
+            status_code=400,
+            detail="This session does not contain any extracted resume text"
+        )
+
+    mistakes = json.loads(session.mistakes or '[]')
+    missing_skills = json.loads(session.missing_skills or '[]')
+    recommendations = json.loads(session.recommendations or '[]')
+
+    try:
+        rewritten = rewrite_resume_for_ats(
+            resume_text=session.resume_text,
+            job_title=getattr(session, "job_title", "") or "",
+            job_description=session.job_description or "",
+            mistakes=mistakes,
+            missing_skills=missing_skills,
+            recommendations=recommendations
+        )
+    except Exception as e:
+        raise HTTPException(
+            status_code=500,
+            detail=f"Resume rewrite failed: {str(e)}"
+        )
+
+    try:
+        pdf_bytes = generate_ats_pdf(rewritten)
+    except Exception as e:
+        raise HTTPException(
+            status_code=500,
+            detail=f"PDF generation failed: {str(e)}"
+        )
+
+    filename_safe_name = (rewritten.get("full_name") or "Resume").strip().replace(" ", "_")
+    filename = f"{filename_safe_name}_ATS_Optimized.pdf"
+
+    return StreamingResponse(
+        io.BytesIO(pdf_bytes),
+        media_type="application/pdf",
+        headers={
+            "Content-Disposition": f'attachment; filename="{filename}"'
+        }
+    )
+

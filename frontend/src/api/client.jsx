@@ -168,11 +168,14 @@ export const getJobRecommendations = async (sessionId) => {
   return response.data;
 };
 
-export const addJobPosting = async (title, company, description) => {
+export const addJobPosting = async (title, company, description, location = "Remote", salaryRange = "Not Specified", sourceUrl = "") => {
   const response = await client.post('/api/jobs/add', {
     title,
     company,
     description,
+    location,
+    salary_range: salaryRange,
+    source_url: sourceUrl,
   });
   return response.data;
 };
@@ -211,4 +214,54 @@ export const getSessionResults = async (sessionId) => {
   return response.data;
 };
 
+// ====================
+// Resume Rewrite / Download
+// ====================
+
+// Fetches the ATS-optimized PDF for a session and triggers a browser download.
+// Returns nothing on success; throws on failure (caller should catch and show an error).
+export const downloadFixedResume = async (sessionId) => {
+  const response = await client.get(
+    `/api/resume/session/${sessionId}/download-fixed-resume`,
+    { responseType: 'blob' }
+  );
+
+  // Try to pull the filename the backend suggested
+  const disposition = response.headers['content-disposition'] || '';
+  const match = disposition.match(/filename="?([^"]+)"?/);
+  const filename = match ? match[1] : 'Fixed_Resume.pdf';
+
+  const blob = new Blob([response.data], { type: 'application/pdf' });
+  const url = window.URL.createObjectURL(blob);
+
+  const link = document.createElement('a');
+  link.href = url;
+  link.download = filename;
+  document.body.appendChild(link);
+  link.click();
+  link.remove();
+
+  window.URL.revokeObjectURL(url);
+};
+
+// ====================
+// Conversational Interview API
+// ====================
+
+export const startConversation = async (sessionId, signal) => {
+  const response = await client.post(`/api/conversation/start/${sessionId}`, null, { signal });
+  return response.data;
+};
+
+export const respondToConversation = async (sessionId, answer) => {
+  const response = await client.post(`/api/conversation/respond/${sessionId}`, { answer });
+  return response.data;
+};
+
+export const evaluateConversation = async (sessionId) => {
+  const response = await client.post(`/api/conversation/evaluate/${sessionId}`);
+  return response.data;
+};
+
 export default client;
+

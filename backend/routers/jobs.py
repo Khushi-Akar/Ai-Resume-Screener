@@ -18,6 +18,7 @@ class JobAddRequest(BaseModel):
     description: str
     location: str = "Remote"
     salary_range: str = "Not Specified"
+    source_url: str = ""
 
 class JobRecommendationResponse(BaseModel):
     id: str
@@ -27,6 +28,7 @@ class JobRecommendationResponse(BaseModel):
     match_score: float
     location: str
     salary_range: str
+    source_url: str = ""
 
 # =========================
 # Router Endpoints
@@ -40,7 +42,8 @@ FALLBACK_JOBS = [
         "description": "Looking for a Software Engineer with expertise in Python, FastAPI, and PostgreSQL. You will design, build, and maintain APIs, integrate third-party services, and write clean, maintainable backend code. Docker and cloud deployment experience are a plus.",
         "location": "Remote",
         "salary_range": "$110,000 - $140,000",
-        "match_score": 75.0
+        "match_score": 75.0,
+        "source_url": ""
     },
     {
         "id": "fallback-2",
@@ -49,7 +52,8 @@ FALLBACK_JOBS = [
         "description": "We are seeking a Data Scientist to analyze complex datasets, build machine learning models, and present insights to stakeholders. You must have strong skills in Python, Pandas, Scikit-Learn, and SQL. Communication skills are key.",
         "location": "New York, NY",
         "salary_range": "$120,000 - $150,000",
-        "match_score": 68.0
+        "match_score": 68.0,
+        "source_url": ""
     },
     {
         "id": "fallback-3",
@@ -58,7 +62,8 @@ FALLBACK_JOBS = [
         "description": "Join our AI research team to build and train state-of-the-art NLP and computer vision models. Experience with PyTorch, TensorFlow, and deploying deep learning models in cloud platforms is required.",
         "location": "San Francisco, CA",
         "salary_range": "$135,000 - $170,000",
-        "match_score": 82.0
+        "match_score": 82.0,
+        "source_url": ""
     }
 ]
 
@@ -76,6 +81,7 @@ def add_job_posting(
     description = job.description.strip()
     location = job.location.strip()
     salary_range = job.salary_range.strip()
+    source_url = (job.source_url or "").strip()
     
     if not title or not company or not description:
         raise HTTPException(
@@ -84,7 +90,7 @@ def add_job_posting(
         )
         
     try:
-        store_job_posting(title, company, description, location, salary_range)
+        store_job_posting(title, company, description, location, salary_range, source_url)
         return {"message": "Job posting added successfully"}
     except Exception as e:
         raise HTTPException(

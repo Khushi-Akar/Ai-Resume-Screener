@@ -1,6 +1,6 @@
 import { useParams, useLocation, useNavigate } from 'react-router-dom';
 import { RadialBarChart, RadialBar, PolarAngleAxis } from 'recharts';
-import { prepareInterview, getSession, getJobRecommendations, addJobPosting, getResumePercentile } from '../api/client';
+import { prepareInterview, getSession, getJobRecommendations, addJobPosting, getResumePercentile, downloadFixedResume } from '../api/client';
 import { useState, useEffect } from 'react';
 
 function ScoreGauge({ score }) {
@@ -109,9 +109,12 @@ export default function Dashboard() {
   const [jobTitle, setJobTitle] = useState('');
   const [jobCompany, setJobCompany] = useState('');
   const [jobDescription, setJobDescription] = useState('');
+  const [sourceUrl, setSourceUrl] = useState('');
   const [addingJob, setAddingJob] = useState(false);
 
   const [percentileData, setPercentileData] = useState(null);
+  const [downloadingResume, setDownloadingResume] = useState(false);
+  const [downloadError, setDownloadError] = useState('');
 
   const [prevSessionId, setPrevSessionId] = useState(sessionId);
   if (sessionId !== prevSessionId) {
@@ -175,11 +178,12 @@ export default function Dashboard() {
 
     try {
       setAddingJob(true);
-      await addJobPosting(jobTitle, jobCompany, jobDescription);
+      await addJobPosting(jobTitle, jobCompany, jobDescription, undefined, undefined, sourceUrl);
       setShowModal(false);
       setJobTitle('');
       setJobCompany('');
       setJobDescription('');
+      setSourceUrl('');
       alert('Job posting added successfully!');
       fetchRecommendations();
     } catch (err) {
@@ -187,6 +191,31 @@ export default function Dashboard() {
       alert('Failed to add job posting.');
     } finally {
       setAddingJob(false);
+    }
+  };
+
+  const handleDownloadFixedResume = async () => {
+    setDownloadingResume(true);
+    setDownloadError('');
+
+    try {
+      await downloadFixedResume(sessionId);
+    } catch (err) {
+      let message = 'Could not generate your fixed resume. Please try again.';
+
+      if (err.response && err.response.data instanceof Blob) {
+        try {
+          const text = await err.response.data.text();
+          const parsed = JSON.parse(text);
+          if (parsed.detail) message = parsed.detail;
+        } catch (parseErr) {
+          // ignore — keep generic message
+        }
+      }
+
+      setDownloadError(message);
+    } finally {
+      setDownloadingResume(false);
     }
   };
 
@@ -411,6 +440,30 @@ export default function Dashboard() {
         </div>
       )}
 
+      {/* Download Fixed Resume */}
+      <div className="bg-white dark:bg-gray-800 rounded-xl border border-gray-200 dark:border-gray-700 p-6 space-y-3">
+        <div>
+          <h3 className="text-lg font-bold text-gray-900 dark:text-white">Get Your Fixed Resume</h3>
+          <p className="text-xs text-gray-500 dark:text-gray-400 mt-0.5">
+            We'll rewrite your resume fixing the issues found above, in a clean ATS-friendly format.
+          </p>
+        </div>
+
+        <div role="status" aria-live="polite">
+          {downloadError && (
+            <p className="text-red-500 dark:text-red-400 text-sm">{downloadError}</p>
+          )}
+        </div>
+
+        <button
+          onClick={handleDownloadFixedResume}
+          disabled={downloadingResume}
+          className="w-full sm:w-auto bg-blue-600 dark:bg-blue-500 text-white px-5 py-2.5 rounded-xl font-medium text-sm hover:bg-blue-700 dark:hover:bg-blue-600 disabled:opacity-50 disabled:cursor-not-allowed transition focus:outline-none focus:ring-2 focus:ring-blue-500 focus:ring-offset-2 dark:focus:ring-offset-gray-800"
+        >
+          {downloadingResume ? 'Generating your fixed resume...' : '📄 Download Fixed Resume (PDF)'}
+        </button>
+      </div>
+
       {/* Recommended Jobs */}
       <div className="bg-white dark:bg-gray-800 rounded-xl border border-gray-200 dark:border-gray-700 p-6 space-y-4">
         <div className="flex justify-between items-center pb-2 border-b border-gray-100 dark:border-gray-700">
@@ -450,6 +503,12 @@ export default function Dashboard() {
                 const jobId = job.id || `job-${idx}`;
                 const isExpanded = !!expandedJobIds[jobId];
                 const score = job.match_score !== undefined ? job.match_score : (job.similarity || 0);
+                
+                // Use the real posting URL if we have one, otherwise fall back
+                // to a general search so the button is never a dead end.
+                const applyUrl = job.source_url && job.source_url.trim()
+                  ? job.source_url
+                  : `https://www.google.com/search?q=${encodeURIComponent(`${job.title} ${job.company} careers`)}`;
                 
                 const badgeColorClass = 
                   score >= 70 
@@ -499,12 +558,23 @@ export default function Dashboard() {
                         {isExpanded ? 'Hide Details' : 'View Details'}
                       </button>
                       
-                      <button
-                        onClick={() => alert(`Added "${job.title}" at ${job.company} to your job tracker!`)}
-                        className="text-xs font-semibold text-blue-600 dark:text-blue-400 hover:text-blue-700 dark:hover:text-blue-300 bg-blue-50 dark:bg-blue-900/30 px-2.5 py-1.5 rounded-lg border border-blue-100 dark:border-blue-800 transition focus:outline-none focus:ring-2 focus:ring-blue-500"
-                      >
-                        💼 Add to tracker
-                      </button>
+                      <div className="flex items-center gap-2">
+                        <a
+                          href={applyUrl}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="text-xs font-semibold text-white bg-blue-600 hover:bg-blue-700 dark:bg-blue-500 dark:hover:bg-blue-600 px-2.5 py-1.5 rounded-lg transition focus:outline-none focus:ring-2 focus:ring-blue-500 focus:ring-offset-2"
+                        >
+                          🔗 Apply Now
+                        </a>
+
+                        <button
+                          onClick={() => alert(`Added "${job.title}" at ${job.company} to your job tracker!`)}
+                          className="text-xs font-semibold text-blue-600 dark:text-blue-400 hover:text-blue-700 dark:hover:text-blue-300 bg-blue-50 dark:bg-blue-900/30 px-2.5 py-1.5 rounded-lg border border-blue-100 dark:border-blue-800 transition focus:outline-none focus:ring-2 focus:ring-blue-500"
+                        >
+                          💼 Add to tracker
+                        </button>
+                      </div>
                     </div>
 
                     {isExpanded && (
@@ -578,6 +648,18 @@ export default function Dashboard() {
                   onChange={(e) => setJobDescription(e.target.value)}
                   placeholder="Paste the full job requirements and details here..."
                   rows={5}
+                  className="w-full rounded-xl border border-gray-200 dark:border-gray-700 bg-white dark:bg-gray-900 text-gray-800 dark:text-white p-2.5 focus:outline-none focus:ring-2 focus:ring-blue-500 focus:ring-offset-2 dark:focus:ring-offset-gray-800"
+                />
+              </div>
+
+              <div>
+                <label htmlFor="job-url-input" className="block font-semibold text-gray-700 dark:text-gray-300 mb-1">Job Posting URL (optional)</label>
+                <input
+                  id="job-url-input"
+                  type="text"
+                  value={sourceUrl}
+                  onChange={(e) => setSourceUrl(e.target.value)}
+                  placeholder="https://company.com/careers/job-id"
                   className="w-full rounded-xl border border-gray-200 dark:border-gray-700 bg-white dark:bg-gray-900 text-gray-800 dark:text-white p-2.5 focus:outline-none focus:ring-2 focus:ring-blue-500 focus:ring-offset-2 dark:focus:ring-offset-gray-800"
                 />
               </div>

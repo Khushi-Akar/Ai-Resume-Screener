@@ -17,6 +17,7 @@ from datetime import datetime
 import json
 
 from models.database import get_db, ResumeSession, Base, engine
+from routers.auth import get_current_user
 from services.conversational_interview import (
     start_interview,
     get_next_question,
@@ -99,13 +100,22 @@ def count_questions(session_id: int, db: Session) -> int:
 # ── Endpoints ─────────────────────────────────────────────────────────────────
 
 @router.post("/start/{session_id}")
-async def start_conversation(session_id: int, db: Session = Depends(get_db)):
+async def start_conversation(
+    session_id: int,
+    db: Session = Depends(get_db),
+    current_user = Depends(get_current_user)
+):
     """
     Start a new conversational interview.
     AI generates the first question based on resume + JD.
     Clears any previous conversation for this session.
     """
     session = get_session_or_404(session_id, db)
+    if session.user_id != current_user.id:
+        raise HTTPException(
+            status_code=403,
+            detail="Forbidden: You do not own this session"
+        )
 
     # Clear previous conversation
     db.query(ConversationTurn).filter(
@@ -146,12 +156,18 @@ async def submit_response(
     session_id: int,
     body: AnswerSubmission,
     db: Session = Depends(get_db),
+    current_user = Depends(get_current_user)
 ):
     """
     Submit candidate's answer → AI evaluates it in context and
     returns the next question (or closes the interview).
     """
     session  = get_session_or_404(session_id, db)
+    if session.user_id != current_user.id:
+        raise HTTPException(
+            status_code=403,
+            detail="Forbidden: You do not own this session"
+        )
     history  = get_history(session_id, db)
     q_count  = count_questions(session_id, db)
 
@@ -219,19 +235,38 @@ async def submit_response(
 
 
 @router.get("/history/{session_id}")
-async def get_conversation_history(session_id: int, db: Session = Depends(get_db)):
+async def get_conversation_history(
+    session_id: int,
+    db: Session = Depends(get_db),
+    current_user = Depends(get_current_user)
+):
     """Return the full conversation transcript"""
+    session = get_session_or_404(session_id, db)
+    if session.user_id != current_user.id:
+        raise HTTPException(
+            status_code=403,
+            detail="Forbidden: You do not own this session"
+        )
     history = get_history(session_id, db)
     return {"session_id": session_id, "turns": history, "total": len(history)}
 
 
 @router.post("/evaluate/{session_id}")
-async def evaluate_interview(session_id: int, db: Session = Depends(get_db)):
+async def evaluate_interview(
+    session_id: int,
+    db: Session = Depends(get_db),
+    current_user = Depends(get_current_user)
+):
     """
     Generate a comprehensive evaluation of the FULL conversation.
     Call this after the interview closes.
     """
     session = get_session_or_404(session_id, db)
+    if session.user_id != current_user.id:
+        raise HTTPException(
+            status_code=403,
+            detail="Forbidden: You do not own this session"
+        )
     history = get_history(session_id, db)
 
     if len(history) < 2:
