@@ -1,5 +1,5 @@
 import io
-
+from pypdf import PdfReader
 from reportlab.lib.pagesizes import letter
 from reportlab.lib.units import inch
 from reportlab.lib.enums import TA_LEFT
@@ -14,103 +14,66 @@ from reportlab.platypus import (
 )
 from reportlab.lib.styles import getSampleStyleSheet, ParagraphStyle
 
+DEFAULT_ORDER = ["summary", "skills", "experience", "projects", "education", "certifications"]
 
-def _build_styles():
+FIT_STEPS = [
+    (1.00, 0.75),
+    (0.93, 0.70),
+    (0.87, 0.65),
+    (0.82, 0.60),
+    (0.78, 0.55),
+]
+
+
+def _build_styles(scale: float = 1.0):
     styles = getSampleStyleSheet()
-
     styles.add(ParagraphStyle(
-        name="NameHeader",
-        fontName="Helvetica-Bold",
-        fontSize=20,
-        leading=24,
-        spaceAfter=2,
-        alignment=TA_LEFT,
+        name="NameHeader", fontName="Helvetica-Bold",
+        fontSize=20 * scale, leading=24 * scale, spaceAfter=2, alignment=TA_LEFT,
     ))
-
     styles.add(ParagraphStyle(
-        name="ContactLine",
-        fontName="Helvetica",
-        fontSize=9.5,
-        leading=13,
-        textColor=colors.HexColor("#444444"),
-        spaceAfter=10,
+        name="ContactLine", fontName="Helvetica",
+        fontSize=9.5 * scale, leading=13 * scale,
+        textColor=colors.HexColor("#444444"), spaceAfter=10 * scale,
     ))
-
     styles.add(ParagraphStyle(
-        name="SectionHeading",
-        fontName="Helvetica-Bold",
-        fontSize=12,
-        leading=15,
-        spaceBefore=12,
-        spaceAfter=4,
+        name="SectionHeading", fontName="Helvetica-Bold",
+        fontSize=12 * scale, leading=15 * scale,
+        spaceBefore=12 * scale, spaceAfter=4 * scale,
         textColor=colors.HexColor("#1a1a1a"),
     ))
-
     styles.add(ParagraphStyle(
-        name="BodyText9",
-        fontName="Helvetica",
-        fontSize=9.5,
-        leading=13.5,
-        spaceAfter=2,
+        name="BodyText9", fontName="Helvetica",
+        fontSize=9.5 * scale, leading=13.5 * scale, spaceAfter=2 * scale,
     ))
-
     styles.add(ParagraphStyle(
-        name="EntryTitle",
-        fontName="Helvetica-Bold",
-        fontSize=10,
-        leading=13,
-        spaceBefore=6,
+        name="EntryTitle", fontName="Helvetica-Bold",
+        fontSize=10 * scale, leading=13 * scale, spaceBefore=6 * scale,
     ))
-
     styles.add(ParagraphStyle(
-        name="EntryMeta",
-        fontName="Helvetica-Oblique",
-        fontSize=9,
-        leading=12,
-        textColor=colors.HexColor("#555555"),
-        spaceAfter=3,
+        name="EntryMeta", fontName="Helvetica-Oblique",
+        fontSize=9 * scale, leading=12 * scale,
+        textColor=colors.HexColor("#555555"), spaceAfter=3 * scale,
     ))
-
     styles.add(ParagraphStyle(
-        name="BulletText",
-        fontName="Helvetica",
-        fontSize=9.5,
-        leading=13,
+        name="BulletText", fontName="Helvetica",
+        fontSize=9.5 * scale, leading=13 * scale,
     ))
-
     styles.add(ParagraphStyle(
-        name="NoteText",
-        fontName="Helvetica-Oblique",
-        fontSize=8.5,
-        leading=12,
-        textColor=colors.HexColor("#666666"),
-        spaceBefore=10,
+        name="NoteText", fontName="Helvetica-Oblique",
+        fontSize=8.5 * scale, leading=12 * scale,
+        textColor=colors.HexColor("#666666"), spaceBefore=10 * scale,
     ))
-
     return styles
 
 
 def _sanitize_unicode(text: str) -> str:
-    """
-    Replaces Unicode punctuation that reportlab's base Helvetica font
-    can't render (shows up as a ■ box) with safe ASCII equivalents.
-    """
     if not text:
         return text
-
     replacements = {
-        "\u2010": "-",   # hyphen
-        "\u2011": "-",   # non-breaking hyphen
-        "\u2012": "-",   # figure dash
-        "\u2013": "-",   # en dash
-        "\u2014": "--",  # em dash
-        "\u2018": "'",   # left single quote
-        "\u2019": "'",   # right single quote
-        "\u201c": '"',   # left double quote
-        "\u201d": '"',   # right double quote
-        "\u2026": "...",  # ellipsis
-        "\u00a0": " ",   # non-breaking space
-        "\u2022": "-",   # bullet (we render bullets ourselves via ListFlowable)
+        "\u2010": "-", "\u2011": "-", "\u2012": "-", "\u2013": "-", "\u2014": "--",
+        "\u2018": "'", "\u2019": "'", "\u201c": '"', "\u201d": '"',
+        "\u2026": "...", "\u00a0": " ", "\u2022": "-",
     }
     for bad, good in replacements.items():
         text = text.replace(bad, good)
@@ -121,12 +84,7 @@ def _escape(text: str) -> str:
     if not text:
         return ""
     text = _sanitize_unicode(str(text))
-    return (
-        text
-        .replace("&", "&amp;")
-        .replace("<", "&lt;")
-        .replace(">", "&gt;")
-    )
+    return text.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
 
 
 def _section_heading(flowables, styles, text):
@@ -143,58 +101,28 @@ def _bullets(flowables, styles, items):
     ]
     if bullet_items:
         flowables.append(ListFlowable(
-            bullet_items,
-            bulletType="bullet",
-            start="•",
-            leftIndent=14,
-            spaceBefore=2,
-            spaceAfter=4,
+            bullet_items, bulletType="bullet", start="•",
+            leftIndent=14, spaceBefore=2, spaceAfter=4,
         ))
 
 
-def generate_ats_pdf(resume_data: dict) -> bytes:
-    """
-    Renders the structured resume_data (as produced by
-    llm_service.rewrite_resume_for_ats) into an ATS-friendly PDF.
-    Returns raw PDF bytes.
-    """
-
-    buffer = io.BytesIO()
-
-    doc = SimpleDocTemplate(
-        buffer,
-        pagesize=letter,
-        leftMargin=0.75 * inch,
-        rightMargin=0.75 * inch,
-        topMargin=0.6 * inch,
-        bottomMargin=0.6 * inch,
-        title=resume_data.get("full_name", "Resume"),
-    )
-
-    styles = _build_styles()
-    flowables = []
-
-    # Header
-    if resume_data.get("full_name"):
-        flowables.append(Paragraph(_escape(resume_data["full_name"]), styles["NameHeader"]))
-    if resume_data.get("contact_line"):
-        flowables.append(Paragraph(_escape(resume_data["contact_line"]), styles["ContactLine"]))
-
-    # Summary
-    if resume_data.get("summary"):
+def _render_summary(flowables, styles, data):
+    if data.get("summary"):
         _section_heading(flowables, styles, "Summary")
-        flowables.append(Paragraph(_escape(resume_data["summary"]), styles["BodyText9"]))
+        flowables.append(Paragraph(_escape(data["summary"]), styles["BodyText9"]))
 
-    # Skills
-    if resume_data.get("skills"):
+
+def _render_skills(flowables, styles, data):
+    if data.get("skills"):
         _section_heading(flowables, styles, "Skills")
-        skills_line = " • ".join(_escape(s) for s in resume_data["skills"] if s)
+        skills_line = " • ".join(_escape(s) for s in data["skills"] if s)
         flowables.append(Paragraph(skills_line, styles["BodyText9"]))
 
-    # Experience
-    if resume_data.get("experience"):
+
+def _render_experience(flowables, styles, data):
+    if data.get("experience"):
         _section_heading(flowables, styles, "Experience")
-        for entry in resume_data["experience"]:
+        for entry in data["experience"]:
             title = _escape(entry.get("title", ""))
             company = _escape(entry.get("company", ""))
             dates = _escape(entry.get("dates", ""))
@@ -204,19 +132,21 @@ def generate_ats_pdf(resume_data: dict) -> bytes:
                 flowables.append(Paragraph(dates, styles["EntryMeta"]))
             _bullets(flowables, styles, entry.get("bullets", []))
 
-    # Projects
-    if resume_data.get("projects"):
+
+def _render_projects(flowables, styles, data):
+    if data.get("projects"):
         _section_heading(flowables, styles, "Projects")
-        for proj in resume_data["projects"]:
+        for proj in data["projects"]:
             name = _escape(proj.get("name", ""))
             if name:
                 flowables.append(Paragraph(name, styles["EntryTitle"]))
             _bullets(flowables, styles, proj.get("bullets", []))
 
-    # Education
-    if resume_data.get("education"):
+
+def _render_education(flowables, styles, data):
+    if data.get("education"):
         _section_heading(flowables, styles, "Education")
-        for edu in resume_data["education"]:
+        for edu in data["education"]:
             degree = _escape(edu.get("degree", ""))
             institution = _escape(edu.get("institution", ""))
             dates = _escape(edu.get("dates", ""))
@@ -225,22 +155,78 @@ def generate_ats_pdf(resume_data: dict) -> bytes:
             if dates:
                 flowables.append(Paragraph(dates, styles["EntryMeta"]))
 
-    # Certifications
-    if resume_data.get("certifications"):
+
+def _render_certifications(flowables, styles, data):
+    if data.get("certifications"):
         _section_heading(flowables, styles, "Certifications")
-        _bullets(flowables, styles, resume_data["certifications"])
+        _bullets(flowables, styles, data["certifications"])
 
-    # Improvement note (not part of the "official" resume, shown as a footer note)
-    if resume_data.get("improvement_note"):
+
+SECTION_RENDERERS = {
+    "summary": _render_summary,
+    "skills": _render_skills,
+    "experience": _render_experience,
+    "projects": _render_projects,
+    "education": _render_education,
+    "certifications": _render_certifications,
+}
+
+
+def _build_flowables(resume_data: dict, styles, include_note: bool = True):
+    flowables = []
+    if resume_data.get("full_name"):
+        flowables.append(Paragraph(_escape(resume_data["full_name"]), styles["NameHeader"]))
+    if resume_data.get("contact_line"):
+        flowables.append(Paragraph(_escape(resume_data["contact_line"]), styles["ContactLine"]))
+
+    order = resume_data.get("section_order") or DEFAULT_ORDER
+    order = [k for k in order if k in SECTION_RENDERERS] or DEFAULT_ORDER
+
+    for key in order:
+        SECTION_RENDERERS[key](flowables, styles, resume_data)
+
+    if include_note and resume_data.get("improvement_note"):
         flowables.append(Spacer(1, 6))
-        flowables.append(Paragraph(
-            f"Note: {_escape(resume_data['improvement_note'])}",
-            styles["NoteText"]
-        ))
+        flowables.append(Paragraph(f"Note: {_escape(resume_data['improvement_note'])}", styles["NoteText"]))
 
+    return flowables
+
+
+def _render_pdf(resume_data: dict, scale: float, margin_inch: float, include_note: bool) -> bytes:
+    buffer = io.BytesIO()
+    doc = SimpleDocTemplate(
+        buffer,
+        pagesize=letter,
+        leftMargin=margin_inch * inch,
+        rightMargin=margin_inch * inch,
+        topMargin=max(0.4, margin_inch - 0.15) * inch,
+        bottomMargin=max(0.4, margin_inch - 0.15) * inch,
+        title=resume_data.get("full_name", "Resume"),
+    )
+    styles = _build_styles(scale)
+    flowables = _build_flowables(resume_data, styles, include_note=include_note)
     doc.build(flowables)
+    return buffer.getvalue()
 
-    pdf_bytes = buffer.getvalue()
-    buffer.close()
 
-    return pdf_bytes
+def generate_ats_pdf(resume_data: dict) -> bytes:
+    """
+    Renders resume_data into an ATS-friendly PDF, preserving the candidate's
+    original section order and shrinking font/margins as needed to fit one page.
+    Returns raw PDF bytes.
+    """
+    last_pdf = None
+    for scale, margin in FIT_STEPS:
+        pdf_bytes = _render_pdf(resume_data, scale, margin, include_note=True)
+        last_pdf = pdf_bytes
+        page_count = len(PdfReader(io.BytesIO(pdf_bytes)).pages)
+        if page_count <= 1:
+            return pdf_bytes
+
+    scale, margin = FIT_STEPS[-1]
+    pdf_bytes = _render_pdf(resume_data, scale, margin, include_note=False)
+    page_count = len(PdfReader(io.BytesIO(pdf_bytes)).pages)
+    if page_count <= 1:
+        return pdf_bytes
+
+    return last_pdf

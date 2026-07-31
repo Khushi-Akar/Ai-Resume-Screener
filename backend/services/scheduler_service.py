@@ -95,6 +95,11 @@ def start_scheduler():
     """
     Initializes and starts the BackgroundScheduler.
     """
+    import os
+    if os.getenv("ENABLE_SCHEDULED_JOBS") != "true":
+        print("[SchedulerService] Background scheduler is disabled. Set ENABLE_SCHEDULED_JOBS=true to enable.")
+        return
+
     scheduler = BackgroundScheduler()
     # Runs every Monday at 9:00 AM
     scheduler.add_job(send_weekly_digests_job, 'cron', day_of_week='mon', hour=9, minute=0)

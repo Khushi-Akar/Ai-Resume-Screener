@@ -1,6 +1,6 @@
 import { useParams, useLocation, useNavigate } from 'react-router-dom';
 import { RadialBarChart, RadialBar, PolarAngleAxis } from 'recharts';
-import { prepareInterview, getSession, getJobRecommendations, addJobPosting, getResumePercentile, downloadFixedResume } from '../api/client';
+import { prepareInterview, getSession, getJobRecommendations, addJobPosting, downloadFixedResume } from '../api/client';
 import { useState, useEffect } from 'react';
 
 function ScoreGauge({ score }) {
@@ -99,6 +99,7 @@ export default function Dashboard() {
   const [preparing, setPreparing] = useState(false);
   const [session, setSession] = useState(null);
   const [loadingSession, setLoadingSession] = useState(!data);
+  const [sessionError, setSessionError] = useState('');
 
   const [recommendations, setRecommendations] = useState([]);
   const [recommendationsLoading, setRecommendationsLoading] = useState(true);
@@ -112,7 +113,6 @@ export default function Dashboard() {
   const [sourceUrl, setSourceUrl] = useState('');
   const [addingJob, setAddingJob] = useState(false);
 
-  const [percentileData, setPercentileData] = useState(null);
   const [downloadingResume, setDownloadingResume] = useState(false);
   const [downloadError, setDownloadError] = useState('');
 
@@ -122,14 +122,22 @@ export default function Dashboard() {
     if (!data) {
       setLoadingSession(true);
       setSession(null);
+      setSessionError('');
     }
   }
 
   useEffect(() => {
     if (!data) {
+      setSessionError('');
       getSession(sessionId)
         .then((result) => setSession(result))
-        .catch(() => {})
+        .catch((err) => {
+          console.error(err);
+          setSessionError(
+            err.response?.data?.detail || 
+            'Could not load resume analysis session.'
+          );
+        })
         .finally(() => setLoadingSession(false));
     }
   }, [data, sessionId]);
@@ -137,18 +145,8 @@ export default function Dashboard() {
   useEffect(() => {
     if (sessionId) {
       fetchRecommendations();
-      fetchPercentile();
     }
   }, [sessionId]);
-
-  const fetchPercentile = async () => {
-    try {
-      const res = await getResumePercentile(sessionId);
-      setPercentileData(res);
-    } catch (err) {
-      console.error(err);
-    }
-  };
 
   const fetchRecommendations = async () => {
     try {
@@ -237,6 +235,44 @@ export default function Dashboard() {
     }
   };
 
+  if (sessionError) {
+    return (
+      <div className="max-w-md mx-auto py-16 text-center space-y-6 animate-in fade-in duration-200">
+        <div className="w-16 h-16 bg-red-50 dark:bg-red-950/20 text-red-600 dark:text-red-400 border border-red-100 dark:border-red-800 rounded-full flex items-center justify-center mx-auto text-2xl font-bold">
+          ⚠️
+        </div>
+        <div className="space-y-2">
+          <h3 className="font-bold text-gray-900 dark:text-white text-lg">Analysis Load Failed</h3>
+          <p className="text-sm text-gray-500 dark:text-gray-400 leading-relaxed">{sessionError}</p>
+        </div>
+        <div className="flex gap-4 justify-center">
+          <button
+            onClick={() => {
+              setSessionError('');
+              setLoadingSession(true);
+              getSession(sessionId)
+                .then((result) => setSession(result))
+                .catch((err) => {
+                  console.error(err);
+                  setSessionError(err.response?.data?.detail || 'Could not load resume analysis session.');
+                })
+                .finally(() => setLoadingSession(false));
+            }}
+            className="bg-blue-600 dark:bg-blue-500 text-white px-5 py-2.5 rounded-xl font-medium text-sm hover:bg-blue-700 dark:hover:bg-blue-600 transition"
+          >
+            🔄 Try Again
+          </button>
+          <button
+            onClick={() => navigate('/')}
+            className="bg-white dark:bg-gray-800 border border-gray-200 dark:border-gray-700 text-gray-700 dark:text-gray-300 px-5 py-2.5 rounded-xl font-medium text-sm hover:bg-gray-50 dark:hover:bg-gray-700 transition"
+          >
+            Go back to Upload
+          </button>
+        </div>
+      </div>
+    );
+  }
+
   if (!sessionData) {
     return (
       <div role="status" aria-live="polite" className="text-center text-gray-500 dark:text-gray-400 py-20">
@@ -268,31 +304,6 @@ export default function Dashboard() {
           <p className="text-gray-600 dark:text-gray-300 text-sm leading-relaxed">
             {sessionData.summary}
           </p>
-
-          {percentileData && (
-            <div className="mt-4 pt-4 border-t border-gray-100 dark:border-gray-700 flex flex-col sm:flex-row sm:items-center gap-4 justify-between">
-              <div>
-                <span className="text-xs font-bold bg-blue-50 dark:bg-blue-900/30 text-blue-600 dark:text-blue-400 border border-blue-100 dark:border-blue-800 px-2.5 py-1 rounded-lg">
-                  Top {Math.round(100 - percentileData.percentile)}%
-                </span>
-                <p className="text-xs text-gray-500 dark:text-gray-400 mt-2.5 font-medium">
-                  {percentileData.comparison_sentence}
-                </p>
-              </div>
-              <div className="w-full sm:w-44 flex flex-col gap-1.5">
-                <div className="flex justify-between text-[10px] text-gray-400 dark:text-gray-500 font-semibold uppercase">
-                  <span>Average</span>
-                  <span>Top Tier</span>
-                </div>
-                <div className="w-full bg-gray-100 dark:bg-gray-700 h-2 rounded-full overflow-hidden border border-gray-200 dark:border-gray-700 relative">
-                  <div 
-                    className="bg-blue-500 dark:bg-blue-600 h-full transition-all duration-500"
-                    style={{ width: `${percentileData.percentile}%` }}
-                  />
-                </div>
-              </div>
-            </div>
-          )}
         </div>
       </div>
 
@@ -372,40 +383,6 @@ export default function Dashboard() {
         )}
       </div>
 
-      {(sessionData.improved_skills?.length || sessionData.down_skills?.length) && (
-        <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-          {sessionData.improved_skills?.length > 0 && (
-            <div className="bg-white dark:bg-gray-800 rounded-xl border border-gray-200 dark:border-gray-700 p-5">
-              <h3 className="font-semibold text-gray-700 dark:text-gray-300 mb-3">
-                Improved Skills Since Last Time
-              </h3>
-              <div className="flex flex-wrap gap-2">
-                {sessionData.improved_skills.map((skill) => (
-                  <span key={skill} className="px-3 py-1 rounded-full bg-emerald-100 dark:bg-emerald-950/30 text-emerald-700 dark:text-emerald-400 text-xs font-medium">
-                    {skill}
-                  </span>
-                ))}
-              </div>
-            </div>
-          )}
-
-          {sessionData.down_skills?.length > 0 && (
-            <div className="bg-white dark:bg-gray-800 rounded-xl border border-gray-200 dark:border-gray-700 p-5">
-              <h3 className="font-semibold text-gray-700 dark:text-gray-300 mb-3">
-                Skills to Improve
-              </h3>
-              <div className="flex flex-wrap gap-2">
-                {sessionData.down_skills.map((skill) => (
-                  <span key={skill} className="px-3 py-1 rounded-full bg-red-100 dark:bg-red-950/30 text-red-700 dark:text-red-400 text-xs font-medium">
-                    {skill}
-                  </span>
-                ))}
-              </div>
-            </div>
-          )}
-        </div>
-      )}
-
       {/* Resume Mistakes & Critique */}
       {sessionData.mistakes?.length > 0 && (
         <div className="bg-white dark:bg-gray-800 rounded-xl border border-gray-200 dark:border-gray-700 p-6">
@@ -423,19 +400,40 @@ export default function Dashboard() {
             </div>
           </div>
           <div className="grid gap-3">
-            {sessionData.mistakes.map((mistake, idx) => (
-              <div
-                key={idx}
-                className="flex gap-4 items-start rounded-xl border border-red-100 dark:border-red-800/60 bg-red-50/20 dark:bg-red-950/10 p-4"
-              >
-                <span className="flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-red-100 dark:bg-red-900/40 text-xs font-semibold text-red-700 dark:text-red-300">
-                  {idx + 1}
-                </span>
-                <p className="text-sm text-gray-700 dark:text-gray-300 leading-relaxed">
-                  {mistake}
-                </p>
-              </div>
-            ))}
+            {sessionData.mistakes.map((mistake, idx) => {
+              const isObject = mistake && typeof mistake === 'object';
+              const category = isObject ? mistake.category : 'Mistake';
+              const quote = isObject ? mistake.quote : mistake;
+              const explanation = isObject ? mistake.explanation : null;
+
+              return (
+                <div
+                  key={idx}
+                  className="flex gap-4 items-start rounded-xl border border-red-100 dark:border-red-800/60 bg-red-50/20 dark:bg-red-950/10 p-4"
+                >
+                  <span className="flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-red-100 dark:bg-red-900/40 text-xs font-semibold text-red-700 dark:text-red-300">
+                    {idx + 1}
+                  </span>
+                  <div className="flex-1 space-y-2">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="inline-flex items-center px-2 py-0.5 rounded text-xs font-semibold bg-red-100 dark:bg-red-900/40 text-red-850 dark:text-red-400 border border-red-200 dark:border-red-800">
+                        {category}
+                      </span>
+                    </div>
+                    {quote && (
+                      <p className="text-sm text-gray-800 dark:text-gray-200 font-medium italic border-l-2 border-red-300 dark:border-red-800 pl-3 py-0.5 bg-gray-50/30 dark:bg-gray-900/20 rounded-r-lg">
+                        &ldquo;{quote}&rdquo;
+                      </p>
+                    )}
+                    {explanation && (
+                      <p className="text-sm text-gray-600 dark:text-gray-450 leading-relaxed pl-3">
+                        {explanation}
+                      </p>
+                    )}
+                  </div>
+                </div>
+              );
+            })}
           </div>
         </div>
       )}

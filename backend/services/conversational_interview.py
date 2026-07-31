@@ -12,18 +12,12 @@ AI interviewer that:
 """
 
 import json
-from openai import OpenAI
 import os
-from dotenv import load_dotenv
 import time
+from dotenv import load_dotenv
+from services.llm_service import _call_openrouter_api, MODEL, _clean_json_response
 
 load_dotenv()
-
-client = OpenAI(
-    base_url="https://openrouter.ai/api/v1",
-    api_key=os.getenv("OPENROUTER_API_KEY"),
-)
-MODEL = "openrouter/free"
 
 FALLBACK_EVALUATION = {
     "overall_score": 5,
@@ -46,17 +40,7 @@ FALLBACK_EVALUATION = {
 }
 
 
-def _clean_json(text: str):
-    if not text or not text.strip():
-        raise ValueError("Empty response from LLM")
-    text = text.strip()
-    start = text.find('{')
-    end = text.rfind('}')
-    if start != -1 and end != -1:
-        text = text[start:end+1]
-    else:
-        text = text.replace("```json", "").replace("```", "").strip()
-    return json.loads(text)
+
 
 
 # ── System prompt for the AI interviewer ─────────────────────────────────────
@@ -132,8 +116,7 @@ Return JSON as specified in your system instructions.
     combined_prompt = f"{INTERVIEWER_SYSTEM_PROMPT}\n\n---\n\n{prompt}"
     for attempt in range(3):
         try:
-            response = client.chat.completions.create(
-                model=MODEL,
+            response = _call_openrouter_api(
                 messages=[
                     {"role": "user", "content": combined_prompt},
                 ],
@@ -145,7 +128,7 @@ Return JSON as specified in your system instructions.
             if not content or not content.strip():
                 print("WARNING: LLM returned empty response for start_interview")
                 raise ValueError("Empty response from LLM")
-            return _clean_json(content)
+            return _clean_json_response(content)
         except Exception as e:
             print(f"Error in start_interview (Attempt {attempt+1}):", e)
             if attempt < 2:
@@ -180,6 +163,7 @@ def get_next_question(
     ]
     """
 
+    print(f"[DEBUG BACKEND] get_next_question called. candidate_answer: '{candidate_answer[:50]}'")
     # Build the conversation context
     history_text = ""
     for turn in conversation_history:
@@ -233,8 +217,7 @@ CRITICAL CONSTRAINTS:
     combined_prompt = f"{INTERVIEWER_SYSTEM_PROMPT}\n\n---\n\n{prompt}"
     for attempt in range(3):
         try:
-            response = client.chat.completions.create(
-                model=MODEL,
+            response = _call_openrouter_api(
                 messages=[
                     {"role": "user", "content": combined_prompt},
                 ],
@@ -246,7 +229,7 @@ CRITICAL CONSTRAINTS:
             if not content or not content.strip():
                 print("WARNING: LLM returned empty response for get_next_question")
                 raise ValueError("Empty response from LLM")
-            result = _clean_json(content)
+            result = _clean_json_response(content)
             if is_skip and result.get("action") not in ("PIVOT", "CLOSE"):
                 result["action"] = "PIVOT"
             return result
@@ -333,8 +316,7 @@ Provide a comprehensive evaluation. Return ONLY valid JSON:
 
     for attempt in range(3):
         try:
-            response = client.chat.completions.create(
-                model=MODEL,
+            response = _call_openrouter_api(
                 messages=[{"role": "user", "content": prompt}],
                 temperature=0.3,
             )
@@ -345,7 +327,7 @@ Provide a comprehensive evaluation. Return ONLY valid JSON:
                 print("WARNING: LLM returned empty response for evaluation")
                 raise ValueError("Empty response from LLM")
                 
-            return _clean_json(content)
+            return _clean_json_response(content)
         except Exception as e:
             print(f"Error in evaluate_full_interview (Attempt {attempt+1}): {e}")
             if attempt < 2:

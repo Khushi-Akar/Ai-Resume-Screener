@@ -5,11 +5,14 @@ from typing import List, Optional
 from pydantic import BaseModel
 from datetime import datetime, date, timedelta
 import json
+import asyncio
 
 from models.database import get_db, User, ResumeSession
 from models.quiz_models import QuizQuestion, QuizAttempt
+from models.schemas import QuizSubmitRequest, QuizSubmitAnswerRequest
 from routers.auth import get_current_user
-from services.quiz_generator import generate_quiz_questions, evaluate_dsa_code_with_llm
+from services.quiz_generator import generate_quiz_questions, evaluate_dsa_code_with_llm, _is_low_quality_question
+from services.llm_service import handle_llm_exception
 from sqlalchemy.ext.compiler import compiles
 from sqlalchemy.sql.expression import Cast
 
@@ -18,6 +21,9 @@ def compile_cast_sqlite(element, compiler, **kw):
     if isinstance(element.type, Date):
         return f"date({compiler.process(element.clause, **kw)})"
     return compiler.visit_cast(element, **kw)
+
+import logging
+logger = logging.getLogger("quiz_router")
 
 router = APIRouter(prefix="/api/quiz", tags=["quiz"])
 
@@ -38,20 +44,10 @@ class RoleQuizResponse(BaseModel):
     detected_role: str
     questions: List[QuizQuestionClientResponse]
 
-class QuizSubmitRequest(BaseModel):
-    question_id: int
-    answer: str
-    time_taken: int
-
 class QuizSubmitResponse(BaseModel):
     is_correct: bool
     correct_answer: str
     explanation: str
-
-class QuizSubmitAnswerRequest(BaseModel):
-    question_id: int
-    user_answer: str
-    time_taken_seconds: int
 
 class QuizSubmitAnswerResponse(BaseModel):
     is_correct: bool
@@ -102,8 +98,10 @@ async def generate_quiz(
     if difficulty not in ['easy', 'medium', 'hard']:
         raise HTTPException(status_code=400, detail="Invalid difficulty. Use 'easy', 'medium', 'hard'.")
 
-    # Generate questions from LLM using generic placeholders
-    selected_questions, _ = generate_quiz_questions("", "", count=count, category=category, difficulty=difficulty)
+    try:
+        selected_questions, _ = await generate_quiz_questions("", "", count=count, category=category, difficulty=difficulty)
+    except Exception as e:
+        handle_llm_exception(e)
     
     questions_to_return = []
     
@@ -160,11 +158,16 @@ async def submit_quiz_answer(
         corr_letter = corr_ans[0] if corr_ans else ""
         is_correct = (user_letter == corr_letter)
     else:
-        grading_result = evaluate_dsa_code_with_llm(
-            question_text=question.question_text,
-            correct_answer=question.correct_answer,
-            user_code=submission.answer
-        )
+        try:
+            grading_result = await asyncio.to_thread(
+                evaluate_dsa_code_with_llm,
+                question_text=question.question_text,
+                correct_answer=question.correct_answer,
+                user_code=submission.answer,
+                language=submission.language
+            )
+        except Exception as e:
+            handle_llm_exception(e)
         is_correct = grading_result.get("is_correct", False)
         feedback_explanation = grading_result.get("explanation", question.explanation or "")
 
@@ -196,19 +199,35 @@ async def get_role_quiz(
     if not session:
         raise HTTPException(status_code=404, detail="Resume session not found")
 
-    raw_qs, detected_role = generate_quiz_questions(session.job_description, session.resume_text, count)
+    try:
+        raw_qs, detected_role = await generate_quiz_questions(session.job_description, session.resume_text, count)
+    except Exception as e:
+        handle_llm_exception(e)
     
     questions_to_return = []
     
     for q_data in raw_qs:
+        if not isinstance(q_data, dict):
+            logger.warning("Skipping invalid question data type in raw_qs")
+            continue
+            
+        category = q_data.get("category", "general")
+        difficulty = q_data.get("difficulty", "medium")
+        question_text = q_data.get("question_text")
+        correct_answer = q_data.get("correct_answer")
+        
+        if not question_text or correct_answer is None or _is_low_quality_question(q_data):
+            logger.warning(f"Skipping malformed or low-quality quiz question: {q_data}")
+            continue
+            
         options_json = json.dumps(q_data.get("options")) if q_data.get("options") else None
         
         db_question = QuizQuestion(
-            category=q_data["category"],
-            difficulty=q_data["difficulty"],
-            question_text=q_data["question_text"],
+            category=category,
+            difficulty=difficulty,
+            question_text=question_text,
             options=options_json,
-            correct_answer=str(q_data["correct_answer"]),
+            correct_answer=str(correct_answer),
             explanation=q_data.get("explanation", ""),
             topic=q_data.get("topic", "general"),
             session_id=session_id,
@@ -262,11 +281,16 @@ async def submit_quiz_answer_detailed(
             is_correct = False
             feedback_explanation = "Skipped question."
         else:
-            grading_result = evaluate_dsa_code_with_llm(
-                question_text=question.question_text,
-                correct_answer=question.correct_answer,
-                user_code=submission.user_answer
-            )
+            try:
+                grading_result = await asyncio.to_thread(
+                    evaluate_dsa_code_with_llm,
+                    question_text=question.question_text,
+                    correct_answer=question.correct_answer,
+                    user_code=submission.user_answer,
+                    language=submission.language
+                )
+            except Exception as e:
+                handle_llm_exception(e)
             is_correct = grading_result.get("is_correct", False)
             feedback_explanation = grading_result.get("explanation", question.explanation or "")
 

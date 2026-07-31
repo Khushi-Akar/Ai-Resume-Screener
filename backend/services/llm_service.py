@@ -1,5 +1,9 @@
 import json
 import os
+import time
+import logging
+import openai
+from fastapi import HTTPException
 
 from dotenv import load_dotenv
 from openai import OpenAI
@@ -19,13 +23,226 @@ client = OpenAI(
 # Working OpenRouter model
 MODEL = "openrouter/free"
 
+logger = logging.getLogger("llm_service")
+
+class DailyQuotaExceededError(Exception):
+    def __init__(self, message="Daily free usage limit reached, please try again later"):
+        super().__init__(message)
+
+llm_call_measurements = []
+
+def _call_openrouter_api(
+    messages: list,
+    temperature: float = 0.2,
+    timeout: float = 25.0,
+    max_tokens: int = None,
+    response_format: dict = None,
+    model: str = None
+):
+    import os
+    measure_llm = os.getenv("MEASURE_LLM") == "true"
+    
+    if measure_llm:
+        import inspect
+        caller_name = "unknown"
+        for frame in inspect.stack()[1:]:
+            if frame.function not in ("_call_openrouter_api", "wrapper"):
+                caller_name = frame.function
+                break
+        start_time = time.time()
+
+    max_retries = 2
+    for attempt in range(max_retries):
+        try:
+            extra_args = {}
+            if max_tokens is not None:
+                extra_args["max_tokens"] = max_tokens
+            if response_format is not None:
+                extra_args["response_format"] = response_format
+            response = client.chat.completions.create(
+                model=model or MODEL,
+                messages=messages,
+                temperature=temperature,
+                timeout=timeout,
+                **extra_args
+            )
+            
+            if measure_llm:
+                elapsed = time.time() - start_time
+                prompt_tokens = 0
+                completion_tokens = 0
+                if hasattr(response, "usage") and response.usage:
+                    prompt_tokens = getattr(response.usage, "prompt_tokens", 0)
+                    completion_tokens = getattr(response.usage, "completion_tokens", 0)
+                else:
+                    # Fallback estimate
+                    total_chars = sum(len(m.get("content", "")) for m in messages)
+                    prompt_tokens = total_chars // 4
+                    resp_text = response.choices[0].message.content if (response.choices and response.choices[0].message) else ""
+                    completion_tokens = len(resp_text) // 4
+                
+                llm_call_measurements.append({
+                    "caller": caller_name,
+                    "prompt_tokens": prompt_tokens,
+                    "completion_tokens": completion_tokens,
+                    "time_taken": elapsed
+                })
+                
+                print(f"[MEASURE_LLM] Caller: {caller_name} | Prompt Tokens: {prompt_tokens} | Completion Tokens: {completion_tokens} | Time: {elapsed:.2f}s")
+                logger.info(f"[MEASURE_LLM] Caller: {caller_name} | Prompt Tokens: {prompt_tokens} | Completion Tokens: {completion_tokens} | Time: {elapsed:.2f}s")
+                
+            return response
+        except openai.RateLimitError as re:
+            err_msg = str(re).lower()
+            is_daily_limit = "per-day" in err_msg or "per day" in err_msg or "daily" in err_msg or "quota" in err_msg or "credit" in err_msg
+            
+            if re.response:
+                body_text = getattr(re.response, "text", "").lower()
+                if "per-day" in body_text or "per day" in body_text or "daily" in body_text or "quota" in body_text or "credit" in body_text:
+                    is_daily_limit = True
+                
+                headers = getattr(re.response, "headers", {})
+                reset_header = headers.get("X-RateLimit-Reset") or headers.get("x-ratelimit-reset")
+                if reset_header:
+                    try:
+                        reset_seconds = float(reset_header)
+                        if reset_seconds > 1600000000:
+                            reset_seconds = reset_seconds - time.time()
+                        if reset_seconds > 60:
+                            is_daily_limit = True
+                    except Exception:
+                        pass
+                        
+            if is_daily_limit:
+                logger.error(f"Daily quota limit detected. Skipping retry. Error: {re}")
+                raise DailyQuotaExceededError() from re
+                
+            if attempt < max_retries - 1:
+                sleep_time = (attempt + 1) * 2
+                logger.warning(f"Transient rate limit (429). Retrying in {sleep_time}s... Error: {re}")
+                time.sleep(sleep_time)
+                continue
+            else:
+                logger.error(f"Rate limit exceeded after {max_retries} attempts: {re}")
+                raise
+                
+        except openai.APIStatusError as se:
+            if se.status_code == 429:
+                err_msg = str(se).lower()
+                is_daily_limit = "per-day" in err_msg or "per day" in err_msg or "daily" in err_msg or "quota" in err_msg or "credit" in err_msg
+                
+                if se.response:
+                    body_text = getattr(se.response, "text", "").lower()
+                    if "per-day" in body_text or "per day" in body_text or "daily" in body_text or "quota" in body_text or "credit" in body_text:
+                        is_daily_limit = True
+                    
+                    headers = getattr(se.response, "headers", {})
+                    reset_header = headers.get("X-RateLimit-Reset") or headers.get("x-ratelimit-reset")
+                    if reset_header:
+                        try:
+                            reset_seconds = float(reset_header)
+                            if reset_seconds > 1600000000:
+                                reset_seconds = reset_seconds - time.time()
+                            if reset_seconds > 60:
+                                is_daily_limit = True
+                        except Exception:
+                            pass
+                            
+                if is_daily_limit:
+                    logger.error(f"Daily quota limit detected. Skipping retry. Error: {se}")
+                    raise DailyQuotaExceededError() from se
+                    
+                if attempt < max_retries - 1:
+                    sleep_time = (attempt + 1) * 2
+                    logger.warning(f"Transient 429 APIStatusError. Retrying in {sleep_time}s... Error: {se}")
+                    time.sleep(sleep_time)
+                    continue
+                    
+            logger.error(f"OpenRouter APIStatusError (HTTP {se.status_code}): {se.response.text if se.response else se}")
+            raise
+
+def handle_llm_exception(e: Exception):
+    logger.error(f"LLM API failure: {e}", exc_info=True)
+    
+    is_rate_limit = False
+    if isinstance(e, openai.RateLimitError) or isinstance(e, DailyQuotaExceededError):
+        is_rate_limit = True
+    elif isinstance(e, openai.APIStatusError) and e.status_code == 429:
+        is_rate_limit = True
+    elif "429" in str(e) or "daily" in str(e).lower() or "quota" in str(e).lower() or "limit reached" in str(e).lower():
+        is_rate_limit = True
+        
+    is_timeout = False
+    if isinstance(e, openai.APITimeoutError):
+        is_timeout = True
+    elif "timeout" in str(e).lower() or "timed out" in str(e).lower():
+        is_timeout = True
+
+    if is_rate_limit:
+        raise HTTPException(
+            status_code=503,
+            detail="Daily free usage limit reached, please try again later"
+        )
+    elif is_timeout:
+        raise HTTPException(
+            status_code=503,
+            detail="Quiz generation is taking too long, please try again"
+        )
+    elif isinstance(e, ValueError) and "malformed" in str(e).lower():
+        raise HTTPException(
+            status_code=503,
+            detail="AI response could not be processed, please try again."
+        )
+    else:
+        raise HTTPException(
+            status_code=503,
+            detail="Our AI service is temporarily busy or has reached its usage limit. Please try again in a few minutes."
+        )
+
 
 def _clean_json_response(text: str):
+    if text is None or (isinstance(text, str) and not text.strip()):
+        raise ValueError("LLM returned empty response, likely rate-limited")
     text = text.strip()
-    text = text.replace("```json", "")
-    text = text.replace("```", "")
-    text = text.strip()
-    return json.loads(text)
+    
+    # Sanity check for JSON/Markdown code block starting characters
+    stripped_text = text.strip()
+    if not (stripped_text.startswith('[') or stripped_text.startswith('{') or stripped_text.startswith('`')):
+        raise ValueError("Model returned non-JSON reasoning text")
+        
+    # Remove markdown code block wrappers safely if present
+    stripped_text = text.strip()
+    if "```" in stripped_text:
+        first_backticks = stripped_text.find("```")
+        last_backticks = stripped_text.rfind("```")
+        if first_backticks != -1 and last_backticks != -1 and last_backticks > first_backticks + 3:
+            # Find the newline after the first backticks to skip "json" or other labels
+            first_newline = stripped_text.find('\n', first_backticks)
+            if first_newline != -1 and first_newline < last_backticks:
+                candidate = stripped_text[first_newline:last_backticks].strip()
+                # Verify if candidate looks like JSON array or object
+                if (candidate.startswith('[') and candidate.endswith(']')) or (candidate.startswith('{') and candidate.endswith('}')):
+                    text = candidate
+                    
+    # Locate outer brackets or braces
+    start_arr = text.find('[')
+    start_obj = text.find('{')
+    
+    if start_arr == -1 and start_obj == -1:
+        return json.loads(text)
+        
+    start_idx = start_arr if (start_arr != -1 and (start_obj == -1 or start_arr < start_obj)) else start_obj
+    
+    if start_idx == start_arr:
+        end_idx = text.rfind(']')
+    else:
+        end_idx = text.rfind('}')
+        
+    if end_idx == -1 or end_idx < start_idx:
+        return json.loads(text)
+        
+    cleaned = text[start_idx:end_idx + 1].strip()
+    return json.loads(cleaned)
 
 
 def _job_context_block(job_title: str, job_description: str) -> str:
@@ -58,10 +275,12 @@ before scoring."""
 
 # =====================================================
 # Resume Scoring
-# =====================================================
 def score_resume(resume_text: str, job_title: str, job_description: str = "") -> dict:
 
     job_context = _job_context_block(job_title, job_description)
+
+    print("\n[DIAGNOSTIC] Job context block:\n", job_context)
+    print("[DIAGNOSTIC] --------------------------------------------------\n")
 
     prompt = f"""
 You are an expert ATS (Applicant Tracking System) and career coach.
@@ -75,36 +294,50 @@ RULES:
 - matched_skills must contain at least 3 items
 - missing_skills must contain at least 3 items
 - recommendations must contain at least 4 items
-- mistakes must contain at least 2 items highlighting specific spelling/grammar errors, layout formatting issues, missing links, lack of quantified achievements, generic descriptions, or bad styling choices present in the candidate's resume.
+- mistakes must contain at least 2 structured objects highlighting specific spelling/grammar errors, layout formatting issues, missing links, lack of quantified achievements, vague/generic descriptions, or bad styling choices present in the candidate's resume.
+  Each mistake object must have the following structure:
+  - "quote": The verbatim quote or near-exact snippet from the resume (must be kept short, under 15 words).
+  - "category": A clear category label representing the type of mistake (e.g., "Grammar", "Vague Phrasing", "Missing Metric/Impact", "Formatting", "Redundant Wording").
+  - "explanation": A one-sentence explanation detailing specifically what is wrong with the quoted text and what the candidate should do instead to improve it.
+- STRICT GROUNDING RULES FOR MISTAKES:
+  - The "quote" field for every mistake MUST quote a piece of text that LITERALLY appears in the provided resume.
+  - You must NOT invent or hallucinate quotes, spelling errors, typos, or content mistakes that do not actually exist in the resume text. If there are no spelling/grammar errors, focus the "mistakes" on other issues like lack of quantified achievements, vague phrasing, formatting, layout, or styling choices while quoting the relevant parts.
 - Return ONLY valid JSON
 - No markdown
 - No explanations
 
-Return exactly:
+Return JSON in this format:
 
 {{
-  "fit_score": 75,
+  "fit_score": <an integer between 0 and 100 representing job fit>,
   "matched_skills": [
-    "Python",
-    "SQL",
-    "Machine Learning"
+    "<matched skill 1>",
+    "<matched skill 2>",
+    "<matched skill 3>"
   ],
   "missing_skills": [
-    "AWS",
-    "Docker",
-    "Spark"
+    "<missing skill 1>",
+    "<missing skill 2>",
+    "<missing skill 3>"
   ],
-  "summary": "Candidate matches many requirements but lacks some cloud skills.",
+  "summary": "<a paragraph summarizing candidate's fit>",
   "recommendations": [
-    "Add AWS projects",
-    "Add deployment experience",
-    "Quantify achievements",
-    "Highlight ML projects"
+    "<recommendation 1>",
+    "<recommendation 2>",
+    "<recommendation 3>",
+    "<recommendation 4>"
   ],
   "mistakes": [
-    "Spelling error: 'develepor' under Experience section",
-    "Content: Project details lack quantified results or business impact metrics",
-    "Formatting: Date ranges use inconsistent styles (e.g. 2021-2023 vs Jun 2023 - Present)"
+    {{
+      "quote": "<verbatim quoted problematic snippet from the resume, under 15 words>",
+      "category": "<e.g., 'Grammar', 'Vague Phrasing', 'Missing Metric/Impact', 'Formatting', 'Redundant Wording'>",
+      "explanation": "<one-sentence explanation of what is wrong and what to do instead>"
+    }},
+    {{
+      "quote": "<verbatim quoted problematic snippet from the resume, under 15 words>",
+      "category": "<e.g., 'Grammar', 'Vague Phrasing', 'Missing Metric/Impact', 'Formatting', 'Redundant Wording'>",
+      "explanation": "<one-sentence explanation of what is wrong and what to do instead>"
+    }}
   ]
 }}
 
@@ -115,53 +348,83 @@ RESUME:
 """
 
     try:
-        response = client.chat.completions.create(
-            model=MODEL,
-            messages=[
-                {
-                    "role": "user",
-                    "content": prompt
-                }
-            ],
-            temperature=0.2,
-            timeout=25.0,
-        )
+        print("\n[DIAGNOSTIC] LLM Prompt content:\n", prompt.encode('ascii', errors='replace').decode('ascii'))
+    except Exception as pe:
+        print(f"[DIAGNOSTIC] Could not print prompt content: {pe}")
+    print("[DIAGNOSTIC] --------------------------------------------------\n")
+    
+    response = _call_openrouter_api(
+        messages=[
+            {
+                "role": "user",
+                "content": prompt
+            }
+        ],
+        temperature=0.2,
+        timeout=25.0,
+    )
 
-        content = response.choices[0].message.content
+    content = response.choices[0].message.content
 
-        print("\n===== RESUME SCORE RAW =====")
-        print(content)
-        print("============================\n")
+    print("\n===== RESUME SCORE RAW =====")
+    try:
+        print(content.encode('ascii', errors='replace').decode('ascii'))
+    except Exception as ce:
+        print("Could not print raw content:", ce)
+    print("============================\n")
 
+    try:
         result = _clean_json_response(content)
+    except Exception as json_err:
+        logger.error(f"Failed to parse LLM JSON response: {content}. Error: {json_err}")
+        raise ValueError("Malformed AI response format") from json_err
 
-        result.setdefault("fit_score", 0)
-        result.setdefault("matched_skills", [])
-        result.setdefault("missing_skills", [])
-        result.setdefault("summary", "")
-        result.setdefault("recommendations", [])
-        result.setdefault("mistakes", [])
+    result.setdefault("fit_score", 0)
+    result.setdefault("matched_skills", [])
+    result.setdefault("missing_skills", [])
+    result.setdefault("summary", "")
+    result.setdefault("recommendations", [])
+    result.setdefault("mistakes", [])
 
-        return result
+    # Sanity check for fabricated mistakes (grounding validation)
+    cleaned_mistakes = []
+    for mistake in result.get("mistakes", []):
+        if isinstance(mistake, str):
+            # Gracefully convert old or hallucinated string values to structured dict format
+            mistake = {
+                "quote": mistake,
+                "category": "General",
+                "explanation": "Please review this snippet from your resume."
+            }
+        
+        if not isinstance(mistake, dict):
+            continue
 
-    except Exception as e:
-        print("RESUME SCORING ERROR:", e)
+        quote = mistake.get("quote", "")
+        category = mistake.get("category", "")
+        explanation = mistake.get("explanation", "")
 
-        return {
-            "fit_score": 0,
-            "matched_skills": [],
-            "missing_skills": [],
-            "summary": str(e),
-            "recommendations": [
-                "Check OpenRouter API key",
-                "Check model name",
-                "Verify resume extraction",
-                "Try again"
-            ],
-            "mistakes": [
-                "Failed to run resume critiquing service."
-            ]
-        }
+        if not isinstance(quote, str):
+            quote = str(quote)
+
+        # Check if the quote is actually in the resume text
+        if quote:
+            clean_quoted = quote.strip()
+            # If the LLM wrapped the quote in extra quotes, strip them
+            if (clean_quoted.startswith('"') and clean_quoted.endswith('"')) or (clean_quoted.startswith("'") and clean_quoted.endswith("'")):
+                clean_quoted = clean_quoted[1:-1].strip()
+            
+            if len(clean_quoted) > 1:
+                if clean_quoted.lower() not in resume_text.lower():
+                    print(f"[WARNING] Dropping fabricated mistake: {repr(mistake)} (quoted text '{clean_quoted}' not found in resume)")
+                    logger.warning(f"Dropping fabricated mistake: {repr(mistake)} (quoted text '{clean_quoted}' not found in resume)")
+                    continue
+        
+        cleaned_mistakes.append(mistake)
+
+    result["mistakes"] = cleaned_mistakes
+
+    return result
 
 
 # =====================================================
@@ -218,8 +481,7 @@ RESUME:
 """
 
     try:
-        response = client.chat.completions.create(
-            model=MODEL,
+        response = _call_openrouter_api(
             messages=[
                 {
                     "role": "user",
@@ -324,8 +586,7 @@ JOB CONTEXT:
 """
 
     try:
-        response = client.chat.completions.create(
-            model=MODEL,
+        response = _call_openrouter_api(
             messages=[
                 {
                     "role": "user",
@@ -415,8 +676,7 @@ INTERVIEW HISTORY:
 """
 
     try:
-        response = client.chat.completions.create(
-            model=MODEL,
+        response = _call_openrouter_api(
             messages=[
                 {
                     "role": "user",
@@ -489,9 +749,11 @@ def rewrite_resume_for_ats(
 You are an expert resume writer and ATS (Applicant Tracking System) optimization specialist.
 
 Rewrite the candidate's resume below into a clean, single-column, ATS-friendly
-structure, fixing ONLY the following previously identified issues:
+structure, fixing EVERY item in the mistakes list below. Each mistake includes
+the exact original quote, its category, and an explanation of what's wrong —
+treat each one as a required edit, not a suggestion.
 
-MISTAKES TO FIX:
+MISTAKES TO FIX (you MUST resolve every single one):
 {json.dumps(mistakes)}
 
 SUGGESTED IMPROVEMENTS TO APPLY (phrasing/structure only, see hard rule below):
@@ -519,12 +781,30 @@ HARD RULES — DO NOT VIOLATE:
   a fake statistic.
 - Use plain, single-column, ATS-safe structure only: no tables, no columns,
   no graphics, no icons, no text boxes.
+
+MISTAKE-RESOLUTION CHECK (do this before returning your answer):
+For every entry in MISTAKES TO FIX, go find the flagged quote in your rewritten
+summary/experience/projects bullets. If that exact wording, or something close
+enough that the same problem still exists, is still present — revise it again.
+A mistake is only resolved when the underlying issue (vague phrasing, redundant
+wording, grammar, missing structure, weak framing) is actually gone, not when
+the sentence has merely been touched.
+
+SECTION ORDER:
+Look at the order sections appear in the ORIGINAL RESUME TEXT below (e.g. the
+candidate may put Education right after Summary, or at the very end — do not
+assume). Return a "section_order" array listing only the sections that have
+real content, using these exact keys: "summary", "education", "skills",
+"experience", "projects", "certifications" — in the SAME order they appear in
+the original resume. Do not reorder sections to a "standard" template.
+
 - Return ONLY valid JSON. No markdown. No explanations outside the JSON.
 
 Return exactly this schema:
 {{
   "full_name": "Jane Doe",
   "contact_line": "jane.doe@email.com | +1 555 123 4567 | linkedin.com/in/janedoe | City, State",
+  "section_order": ["summary", "education", "skills", "experience", "projects", "certifications"],
   "summary": "2-3 sentence professional summary tailored to the target role, based only on real experience in the resume.",
   "skills": ["Python", "SQL", "..."],
   "experience": [
@@ -552,15 +832,14 @@ Return exactly this schema:
   "improvement_note": "One short sentence noting any skills from the job description the candidate could genuinely add to this resume once they gain that experience — not claimed as current skills."
 }}
 
-If a section (projects, certifications) has no content in the original resume, return it as an empty list.
+If a section (projects, certifications) has no content in the original resume, return it as an empty list and omit its key from "section_order".
 
 ORIGINAL RESUME TEXT:
 {resume_text}
 """
 
     try:
-        response = client.chat.completions.create(
-            model=MODEL,
+        response = _call_openrouter_api(
             messages=[
                 {
                     "role": "user",
@@ -592,9 +871,14 @@ ORIGINAL RESUME TEXT:
         result.setdefault("certifications", [])
         result.setdefault("improvement_note", "")
 
+        valid_keys = {"summary", "education", "skills", "experience", "projects", "certifications"}
+        order = result.get("section_order")
+        if not isinstance(order, list) or not all(k in valid_keys for k in order):
+            order = ["summary", "skills", "experience", "projects", "education", "certifications"]
+        result["section_order"] = order
+
         return result
 
     except Exception as e:
         print("RESUME REWRITE ERROR:", e)
         raise
-

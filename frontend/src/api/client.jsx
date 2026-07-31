@@ -129,17 +129,22 @@ export const getSessionSummary = async (sessionId) => {
 
 export const generateQuizQuestions = async (category, difficulty, count = 5) => {
   const response = await client.get('/api/quiz/generate', {
-    params: { category, difficulty, count }
+    params: { category, difficulty, count },
+    timeout: 60000,
   });
   return response.data;
 };
 
-export const submitQuizAnswer = async (questionId, answer, timeTakenSeconds) => {
-  const response = await client.post('/api/quiz/submit', {
+export const submitQuizAnswer = async (questionId, answer, timeTakenSeconds, language = null) => {
+  const payload = {
     question_id: questionId,
     answer,
     time_taken: timeTakenSeconds
-  });
+  };
+  if (language) {
+    payload.language = language;
+  }
+  const response = await client.post('/api/quiz/submit', payload);
   return response.data;
 };
 
@@ -196,16 +201,22 @@ export const getInterviewPercentile = async (sessionId) => {
 };
 
 export const getRoleQuiz = async (sessionId) => {
-  const response = await client.get(`/api/quiz/role-quiz/${sessionId}`);
+  const response = await client.get(`/api/quiz/role-quiz/${sessionId}`, {
+    timeout: 160000,
+  });
   return response.data;
 };
 
-export const submitQuizAnswerDetailed = async (questionId, userAnswer, timeTakenSeconds) => {
-  const response = await client.post('/api/quiz/submit-answer', {
+export const submitQuizAnswerDetailed = async (questionId, userAnswer, timeTakenSeconds, language = null) => {
+  const payload = {
     question_id: questionId,
     user_answer: userAnswer,
     time_taken_seconds: timeTakenSeconds
-  });
+  };
+  if (language) {
+    payload.language = language;
+  }
+  const response = await client.post('/api/quiz/submit-answer', payload);
   return response.data;
 };
 

@@ -1,34 +1,110 @@
-from services.llm_service import client, MODEL
+import asyncio
+import openai
+from typing import Optional
+from services.llm_service import client, MODEL, _call_openrouter_api, DailyQuotaExceededError, _clean_json_response
 import json
+import time
+import logging
+import re
 
-def _clean_json_response_custom(text: str):
-    text = text.strip()
-    
-    # Remove markdown code block wrappers
-    if "```json" in text:
-        text = text.split("```json")[1].split("```")[0].strip()
-    elif "```" in text:
-        text = text.split("```")[1].split("```")[0].strip()
-        
-    # Locate outer brackets or braces
-    start_arr = text.find('[')
-    start_obj = text.find('{')
-    
-    if start_arr == -1 and start_obj == -1:
-        return json.loads(text)
-        
-    start_idx = start_arr if (start_arr != -1 and (start_obj == -1 or start_arr < start_obj)) else start_obj
-    
-    if start_idx == start_arr:
-        end_idx = text.rfind(']')
+logger = logging.getLogger("quiz_generator")
+
+
+def extract_complete_questions_from_truncated(text: str) -> list:
+    if not isinstance(text, str):
+        return []
+    start_arr = text.find('"questions"')
+    if start_arr == -1:
+        start_arr = text.find('[')
     else:
-        end_idx = text.rfind('}')
+        start_arr = text.find('[', start_arr)
         
-    if end_idx == -1 or end_idx < start_idx:
-        return json.loads(text)
+    if start_arr == -1:
+        return []
         
-    cleaned = text[start_idx:end_idx + 1].strip()
-    return json.loads(cleaned)
+    idx = start_arr + 1
+    questions = []
+    n = len(text)
+    
+    while idx < n:
+        start_obj = text.find('{', idx)
+        if start_obj == -1:
+            break
+            
+        brace_count = 1
+        scan_idx = start_obj + 1
+        in_string = False
+        escaped = False
+        
+        while scan_idx < n and brace_count > 0:
+            char = text[scan_idx]
+            if escaped:
+                escaped = False
+            elif char == '\\':
+                escaped = True
+            elif char == '"':
+                in_string = not in_string
+            elif not in_string:
+                if char == '{':
+                    brace_count += 1
+                elif char == '}':
+                    brace_count -= 1
+            scan_idx += 1
+            
+        if brace_count == 0:
+            obj_str = text[start_obj:scan_idx]
+            try:
+                import json_repair
+                parsed_obj = json_repair.repair_json(obj_str, return_objects=True)
+            except Exception:
+                try:
+                    parsed_obj = json.loads(obj_str)
+                except Exception:
+                    parsed_obj = None
+                    
+            if isinstance(parsed_obj, dict) and "question_text" in parsed_obj:
+                questions.append(parsed_obj)
+            idx = scan_idx
+        else:
+            break
+            
+    return questions
+
+
+def _is_low_quality_question(q: dict) -> bool:
+    """Detect lazy/placeholder LLM output that passes basic non-empty validation
+    but isn't a real question (e.g. 'Write a function to ...', 'def solve(arr): pass')."""
+    text = q.get("question_text", "") or ""
+    answer = str(q.get("correct_answer", "") or "")
+
+    # Check for odd number of triple backticks (unclosed code fences)
+    if text.count('```') % 2 != 0:
+        return True
+
+    # Check for malformed code fences (e.g. followed by space, or capital letter, or other non-language chars)
+    if re.search(r'```[^a-z0-9\+\#\-\_\/\n\r]', text):
+        return True
+
+    if re.search(r'\.\.\.\s*(\n|```|$)', text) or text.rstrip().endswith('...'):
+        return True
+
+    prose_only = re.sub(r'```.*?```', '', text, flags=re.DOTALL).strip()
+    if len(prose_only) < 60:
+        return True
+
+    placeholder_patterns = [
+        r'\bdef\s+solve\s*\(\s*arr\s*\)\s*:\s*\n?\s*pass\b',
+        r'\bdef\s+func\s*\(',
+        r'\bdef\s+function\s*\(',
+    ]
+    if any(re.search(p, text, re.IGNORECASE) for p in placeholder_patterns):
+        return True
+
+    if len(answer.strip()) < 5:
+        return True
+
+    return False
+
 
 def detect_role(job_description: str) -> str:
     jd_lower = job_description.lower() if job_description else ""
@@ -41,7 +117,175 @@ def detect_role(job_description: str) -> str:
     else:
         return "Software Engineer"
 
-def generate_quiz_questions(
+async def _generate_single_category(
+    category_name: str,
+    target_count: int,
+    prompt: str,
+    difficulty: str = None
+) -> tuple[str, list]:
+    if target_count <= 0:
+        return category_name, []
+        
+    generated_qs = []
+    content = None
+    
+    async def make_api_call_with_retry():
+        nonlocal content
+        try:
+            response = await asyncio.to_thread(
+                _call_openrouter_api,
+                messages=[
+                    {"role": "system", "content": "You are a helpful assistant that outputs only raw, valid JSON objects matching the requested format."},
+                    {"role": "user", "content": prompt}
+                ],
+                temperature=0.7,
+                timeout=60.0,
+                max_tokens=4000,
+                response_format={"type": "json_object"}
+            )
+            content = response.choices[0].message.content if (response.choices and response.choices[0].message) else None
+            return content
+        except Exception as e:
+            is_timeout_or_connection = (
+                isinstance(e, (openai.APITimeoutError, openai.APIConnectionError)) or
+                "timeout" in str(e).lower() or
+                "timed out" in str(e).lower() or
+                "connection" in str(e).lower() or
+                "connect" in str(e).lower()
+            )
+            
+            is_daily_limit = (
+                isinstance(e, DailyQuotaExceededError) or
+                (isinstance(e, openai.RateLimitError) and ("per-day" in str(e).lower() or "per day" in str(e).lower() or "daily" in str(e).lower()))
+            )
+            
+            if is_timeout_or_connection and not is_daily_limit:
+                logger.warning(f"Timeout or connection error on {category_name} generation: {e}. Retrying once in 2 seconds...")
+                await asyncio.sleep(2.0)
+                response = await asyncio.to_thread(
+                    _call_openrouter_api,
+                    messages=[
+                        {"role": "system", "content": "You are a helpful assistant that outputs only raw, valid JSON objects matching the requested format."},
+                        {"role": "user", "content": prompt}
+                    ],
+                    temperature=0.7,
+                    timeout=60.0,
+                    max_tokens=4000,
+                    response_format={"type": "json_object"}
+                )
+                content = response.choices[0].message.content if (response.choices and response.choices[0].message) else None
+                return content
+            else:
+                raise e
+
+    try:
+        content = await make_api_call_with_retry()
+        parsed_data = _clean_json_response(content)
+        if isinstance(parsed_data, dict) and "questions" in parsed_data:
+            generated_qs = parsed_data["questions"]
+        elif isinstance(parsed_data, list):
+            generated_qs = parsed_data
+        else:
+            generated_qs = []
+            
+        if not isinstance(generated_qs, list) or len(generated_qs) == 0:
+            raise ValueError(f"LLM response for {category_name} did not contain a valid non-empty list of questions")
+            
+    except Exception as e:
+        is_daily_limit = (
+            isinstance(e, DailyQuotaExceededError) or
+            (isinstance(e, openai.RateLimitError) and ("per-day" in str(e).lower() or "per day" in str(e).lower() or "daily" in str(e).lower())) or
+            "daily" in str(e).lower() or
+            "quota" in str(e).lower() or
+            "limit reached" in str(e).lower()
+        )
+        if is_daily_limit:
+            raise e
+            
+        if content and isinstance(content, str) and content.strip():
+            safe_content = repr(content).encode('ascii', errors='replace').decode('ascii')
+            logger.warning(f"Category '{category_name}' generation failed: {e}. Attempting partial extraction from raw response.")
+            try:
+                extracted_qs = extract_complete_questions_from_truncated(content)
+                if extracted_qs:
+                    validated_qs = []
+                    for q in extracted_qs:
+                        if (
+                            isinstance(q, dict)
+                            and isinstance(q.get("question_text"), str)
+                            and q.get("question_text").strip()
+                            and q.get("correct_answer") is not None
+                            and str(q.get("correct_answer")).strip()
+                            and not _is_low_quality_question(q)
+                        ):
+                            validated_qs.append(q)
+                        else:
+                            logger.warning(
+                                f"Rejected low-quality/placeholder question for category '{category_name}': "
+                                f"{q.get('question_text', '')[:80]!r}"
+                            )
+                    generated_qs = validated_qs
+                    logger.info(f"Successfully extracted {len(generated_qs)} valid complete questions from truncated response for {category_name}.")
+            except Exception as pe:
+                logger.warning(f"Partial extraction failed for {category_name}: {pe}")
+        else:
+            logger.warning(f"Category '{category_name}' generation failed: {e}. No response received.")
+            
+    valid_qs = []
+    for q in generated_qs:
+        if not isinstance(q, dict):
+            continue
+            
+        # Validate question format and quality
+        if not (
+            isinstance(q.get("question_text"), str)
+            and q.get("question_text").strip()
+            and q.get("correct_answer") is not None
+            and str(q.get("correct_answer")).strip()
+            and not _is_low_quality_question(q)
+        ):
+            logger.warning(
+                f"Rejected low-quality/placeholder question for category '{category_name}': "
+                f"{q.get('question_text', '')[:80]!r}"
+            )
+            continue
+            
+        q['category'] = category_name
+        
+        if category_name == 'dsa':
+            q['question_type'] = 'text'
+            q['options'] = None
+            q['time_limit'] = 120
+        elif category_name == 'reasoning':
+            q['question_type'] = 'mcq'
+            q['time_limit'] = 60
+        else: # technical
+            if q.get('question_type') == 'mcq':
+                q['time_limit'] = 60
+            else:
+                q['question_type'] = 'text'
+                q['time_limit'] = 120
+                q['options'] = None
+                
+        if difficulty:
+            q['difficulty'] = difficulty
+        else:
+            if q.get('difficulty') not in ['easy', 'medium', 'hard']:
+                q['difficulty'] = 'medium'
+            
+        valid_qs.append(q)
+        
+    if category_name == 'technical' and len(valid_qs) > 0:
+        mcq_count = sum(1 for q in valid_qs if q.get('question_type') == 'mcq')
+        mcq_percentage = (mcq_count / len(valid_qs)) * 100
+        if mcq_percentage < 60.0:
+            logger.warning(
+                f"Technical category returned only {mcq_percentage:.1f}% MCQ questions ({mcq_count}/{len(valid_qs)}), expected >=60%"
+            )
+            
+    return category_name, valid_qs[:target_count]
+
+async def generate_quiz_questions(
     job_description: str,
     resume_text: str,
     count: int = 20,
@@ -57,143 +301,160 @@ def generate_quiz_questions(
     detected_role = detect_role(job_description)
     questions = []
 
-    # 1. Generate DSA questions (text format)
+    # Calculate targets for single consolidated run or single category run
     dsa_target = count if category == 'dsa' else (6 if category is None else 0)
-    if dsa_target > 0:
-        dsa_prompt = f"""
-You are a senior algorithms instructor.
-Generate exactly {dsa_target} Data Structures and Algorithms (DSA) coding questions of {difficulty or "a mix of easy, medium, and hard"} difficulty.
-Include a mix of arrays, strings, graphs, DP, sorting, etc.
-Include actual coding problem statements (e.g., "Given an array find the two numbers that sum to target").
-Set question_type to "text". options must be null.
-
-Return exactly a JSON array where each element has:
-- "question_text": "Detailed coding problem description with a starter template in Python."
-- "category": "dsa"
-- "difficulty": "{difficulty or "easy"}" | "{difficulty or "medium"}" | "{difficulty or "hard"}"
-- "question_type": "text"
-- "options": null
-- "correct_answer": "Reference solution code in Python."
-- "explanation": "Detailed explanation of the solution, including time and space complexities."
-- "time_limit": 120
-"""
-        try:
-            response = client.chat.completions.create(
-                model=MODEL,
-                messages=[
-                    {"role": "system", "content": "You are a helpful assistant that outputs only raw, valid JSON arrays matching the requested format."},
-                    {"role": "user", "content": dsa_prompt}
-                ],
-                temperature=0.7,
-                timeout=30.0
-            )
-            dsa_qs = _clean_json_response_custom(response.choices[0].message.content)
-            if isinstance(dsa_qs, list) and len(dsa_qs) > 0:
-                for q in dsa_qs:
-                    q['category'] = 'dsa'
-                    q['question_type'] = 'text'
-                    q['options'] = None
-                    q['time_limit'] = 120
-                    if difficulty:
-                        q['difficulty'] = difficulty
-                questions.extend(dsa_qs[:dsa_target])
-        except Exception as e:
-            print("DSA generation failed:", e)
-
-    # 2. Generate Logical Reasoning questions (MCQ format)
     reasoning_target = count if category == 'reasoning' else (6 if category is None else 0)
-    if reasoning_target > 0:
-        reasoning_prompt = f"""
-You are a logical reasoning and quantitative aptitude test creator.
-Generate exactly {reasoning_target} logical reasoning multiple-choice questions (MCQs) of {difficulty or "a mix of easy, medium, and hard"} difficulty.
-Include number series, pattern recognition, syllogisms, and analogies.
-Set question_type to "mcq". options must be a list of 4 choices (A B C D).
-
-Return exactly a JSON array where each element has:
-- "question_text": "The reasoning question statement."
-- "category": "reasoning"
-- "difficulty": "{difficulty or "easy"}" | "{difficulty or "medium"}" | "{difficulty or "hard"}"
-- "question_type": "mcq"
-- "options": ["A) ...", "B) ...", "C) ...", "D) ..."]
-- "correct_answer": "A" | "B" | "C" | "D"  // The letter corresponding to correct choice
-- "explanation": "Logical step-by-step reasoning why that choice is correct."
-- "time_limit": 60
-"""
-        try:
-            response = client.chat.completions.create(
-                model=MODEL,
-                messages=[
-                    {"role": "system", "content": "You are a helpful assistant that outputs only raw, valid JSON arrays matching the requested format."},
-                    {"role": "user", "content": reasoning_prompt}
-                ],
-                temperature=0.7,
-                timeout=30.0
-            )
-            reasoning_qs = _clean_json_response_custom(response.choices[0].message.content)
-            if isinstance(reasoning_qs, list) and len(reasoning_qs) > 0:
-                for q in reasoning_qs:
-                    q['category'] = 'reasoning'
-                    q['question_type'] = 'mcq'
-                    q['time_limit'] = 60
-                    if difficulty:
-                        q['difficulty'] = difficulty
-                questions.extend(reasoning_qs[:reasoning_target])
-        except Exception as e:
-            print("Reasoning generation failed:", e)
-
-    # 3. Generate Technical questions (MCQ or Text format)
     tech_target = count if category == 'technical' else (8 if category is None else 0)
-    if tech_target > 0:
-        tech_prompt = f"""
-You are a technical interviewer specializing in {detected_role}.
-Generate exactly {tech_target} technical questions of {difficulty or "a mix of easy, medium, and hard"} difficulty based on this job description:
-"{job_description}"
-And matching candidate's resume keywords:
-"{resume_text}"
 
-The questions must be role-specific for {detected_role}:
-- If job is ML/AI: questions about model evaluation, overfitting, CNN, transformers, feature engineering.
-- If job is software engineer: questions about system design, complexity, OOP, databases, REST APIs.
-- If job is data analyst: questions about SQL, statistics, visualization, Excel, pandas.
-- If job is frontend: questions about React, CSS, JavaScript, performance, accessibility.
+    # 1. DSA Prompt
+    dsa_prompt = f"""
+You are an expert test creator.
+Create a comprehensive test of exactly {dsa_target} questions based on:
+- Job Description: "{job_description}"
+- Candidate Resume keywords: "{resume_text}"
 
-Mix of MCQ (question_type="mcq" with 4 options A B C D and single-letter correct_answer) and text questions (question_type="text" with options=null and correct_answer = reference answer description).
-Set time_limit to 60 for MCQ and 120 for text.
+Generate EXACTLY the following questions:
+- {dsa_target} Data Structures and Algorithms (DSA) coding questions. These must have category="dsa", question_type="text", options=null, and correct_answer as reference Python code. The question_text must include a brief Python starter template in markdown (e.g. ```python\\ndef ...\\n    pass\\n```).
+- Do NOT use generic placeholder function signatures such as def solve(arr): pass, and do NOT truncate the question text with an ellipsis (...). Every question must be fully written out with a complete, specific problem description.
 
-Return exactly a JSON array where each element has:
-- "question_text": "The technical question statement."
-- "category": "technical"
-- "difficulty": "{difficulty or "easy"}" | "{difficulty or "medium"}" | "{difficulty or "hard"}"
-- "question_type": "mcq" | "text"
-- "options": ["A) ...", "B) ...", "C) ...", "D) ..."] or null (for text)
-- "correct_answer": "A" | "B" | "C" | "D" or "Reference answer text"
-- "explanation": "Detailed explanation of correct answer."
-- "time_limit": 60 or 120
+Difficulty target: {difficulty or "a mix of easy, medium, and hard difficulty"}.
+
+CRITICAL CONCISENESS & OUTPUT LIMIT RULES:
+- Keep all question_text, options, correct_answer, and explanation as brief as possible.
+- For DSA: Keep the question_text starter template under 3 lines. The correct_answer must contain ONLY a concise 1-3 line Python solution.
+- The explanation MUST be a single short sentence under 10 words.
+- This is strictly required to prevent output token limit truncation.
+
+STRICT FORMATTING RULE:
+- You must respond with ONLY the raw JSON object.
+- Output compact minified JSON with no unnecessary whitespace, newlines, or indentation between JSON tokens (only \\n allowed inside actual string values like code snippets, not as JSON formatting). Do not pretty-print or indent the JSON structure itself.
+- Do not include any reasoning, explanation, planning, markdown blocks, or commentary before or after the JSON.
+- Your first character must be '{{' and your last character must be '}}'.
+
+Return JSON in this format:
+
+{{
+  "questions": [
+    {{
+      "question_text": "The question statement.",
+      "category": "dsa",
+      "difficulty": "easy" | "medium" | "hard",
+      "question_type": "text",
+      "options": null,
+      "correct_answer": "Concise solution code (1-3 lines for DSA)",
+      "explanation": "Short single sentence under 10 words.",
+      "time_limit": 120
+    }}
+  ]
+}}
 """
+
+    # 2. Reasoning Prompt
+    reasoning_prompt = f"""
+You are an expert test creator.
+Create a comprehensive test of exactly {reasoning_target} questions based on:
+- Job Description: "{job_description}"
+- Candidate Resume keywords: "{resume_text}"
+
+Generate EXACTLY the following questions:
+- {reasoning_target} Logical Reasoning multiple-choice questions (MCQs). These must have category="reasoning", question_type="mcq", options as a list of 4 choices (A B C D), and correct_answer as the letter of the correct choice (A, B, C, or D).
+
+Difficulty target: {difficulty or "a mix of easy, medium, and hard difficulty"}.
+
+CRITICAL CONCISENESS & OUTPUT LIMIT RULES:
+- Keep all question_text, options, correct_answer, and explanation as brief as possible.
+- The explanation MUST be a single short sentence under 10 words.
+- This is strictly required to prevent output token limit truncation.
+
+STRICT FORMATTING RULE:
+- You must respond with ONLY the raw JSON object.
+- Output compact minified JSON with no unnecessary whitespace, newlines, or indentation between JSON tokens (only \\n allowed inside actual string values like code snippets, not as JSON formatting). Do not pretty-print or indent the JSON structure itself.
+- Do not include any reasoning, explanation, planning, markdown blocks, or commentary before or after the JSON.
+- Your first character must be '{{' and your last character must be '}}'.
+
+Return JSON in this format:
+
+{{
+  "questions": [
+    {{
+      "question_text": "The question statement.",
+      "category": "reasoning",
+      "difficulty": "easy" | "medium" | "hard",
+      "question_type": "mcq",
+      "options": ["A) ...", "B) ...", "C) ...", "D) ..."],
+      "correct_answer": "A" | "B" | "C" | "D",
+      "explanation": "Short single sentence under 10 words.",
+      "time_limit": 60
+    }}
+  ]
+}}
+"""
+
+    # 3. Technical Prompt
+    tech_prompt = f"""
+You are an expert test creator.
+Create a comprehensive test of exactly {tech_target} questions based on:
+- Job Description: "{job_description}"
+- Candidate Resume keywords: "{resume_text}"
+
+Generate EXACTLY the following questions:
+- {tech_target} Technical questions specific to the role of {detected_role}, based on the job description "{job_description}" and matching resume keywords "{resume_text}". These must have category="technical". You MUST make at least 60% of these technical questions multiple-choice (question_type="mcq" with exactly 4 options and single-letter correct_answer like A/B/C/D), and the remaining questions must be free-text (question_type="text", options=null, and correct_answer as a reference explanation). For example, if generating 8 questions, at least 5 must be MCQ and at most 3 must be text.
+
+Difficulty target: {difficulty or "a mix of easy, medium, and hard difficulty"}.
+
+CRITICAL CONCISENESS & OUTPUT LIMIT RULES:
+- Keep all question_text, options, correct_answer, and explanation as brief as possible.
+- The explanation MUST be a single short sentence under 10 words.
+- This is strictly required to prevent output token limit truncation.
+
+STRICT FORMATTING RULE:
+- You must respond with ONLY the raw JSON object.
+- Output compact minified JSON with no unnecessary whitespace, newlines, or indentation between JSON tokens (only \\n allowed inside actual string values like code snippets, not as JSON formatting). Do not pretty-print or indent the JSON structure itself.
+- Do not include any reasoning, explanation, planning, markdown blocks, or commentary before or after the JSON.
+- Your first character must be '{{' and your last character must be '}}'.
+
+Return JSON in this format:
+
+{{
+  "questions": [
+    {{
+      "question_text": "The question statement.",
+      "category": "technical",
+      "difficulty": "easy" | "medium" | "hard",
+      "question_type": "mcq" | "text",
+      "options": ["A) ...", "B) ...", "C) ...", "D) ..."] or null,
+      "correct_answer": "Letter (A/B/C/D) or short explanation",
+      "explanation": "Short single sentence under 10 words.",
+      "time_limit": 60 or 120
+    }}
+  ]
+}}
+"""
+
+    task_objects = []
+    if dsa_target > 0:
+        task_objects.append(asyncio.create_task(_generate_single_category('dsa', dsa_target, dsa_prompt, difficulty)))
+    if reasoning_target > 0:
+        task_objects.append(asyncio.create_task(_generate_single_category('reasoning', reasoning_target, reasoning_prompt, difficulty)))
+    if tech_target > 0:
+        task_objects.append(asyncio.create_task(_generate_single_category('technical', tech_target, tech_prompt, difficulty)))
+
+    category_results = {}
+    if task_objects:
         try:
-            response = client.chat.completions.create(
-                model=MODEL,
-                messages=[
-                    {"role": "system", "content": "You are a helpful assistant that outputs only raw, valid JSON arrays matching the requested format."},
-                    {"role": "user", "content": tech_prompt}
-                ],
-                temperature=0.7,
-                timeout=30.0
-            )
-            tech_qs = _clean_json_response_custom(response.choices[0].message.content)
-            if isinstance(tech_qs, list) and len(tech_qs) > 0:
-                for q in tech_qs:
-                    q['category'] = 'technical'
-                    if q.get('question_type') == 'mcq':
-                        q['time_limit'] = 60
-                    else:
-                        q['time_limit'] = 120
-                        q['options'] = None
-                    if difficulty:
-                        q['difficulty'] = difficulty
-                questions.extend(tech_qs[:tech_target])
+            for coro in asyncio.as_completed(task_objects):
+                cat, res_qs = await coro
+                category_results[cat] = res_qs
         except Exception as e:
-            print("Technical generation failed:", e)
+            logger.error(f"Error during concurrent quiz generation: {e}. Cancelling pending tasks.")
+            for t in task_objects:
+                if not t.done():
+                    t.cancel()
+            raise e
+
+    for cat in ['dsa', 'reasoning', 'technical']:
+        res_qs = category_results.get(cat, [])
+        questions.extend(res_qs)
 
     # 4. Fill in fallbacks if any list is short or if LLM failed
     if dsa_target > 0:
@@ -587,14 +848,15 @@ Return exactly a JSON array where each element has:
         questions = [q for q in questions if q.get('category') == category]
     return questions[:count], detected_role
 
-def evaluate_dsa_code_with_llm(question_text: str, correct_answer: str, user_code: str) -> dict:
+def evaluate_dsa_code_with_llm(question_text: str, correct_answer: str, user_code: str, language: Optional[str] = None) -> dict:
     """
     Uses OpenRouter LLM to evaluate user's DSA code submission.
     Returns: {"is_correct": bool, "explanation": str}
     """
+    lang_context = f"\nThe candidate answered in {language}, evaluate accordingly.\n" if language else ""
     prompt = f"""
 Evaluate the candidate's code solution for the following coding question.
-
+{lang_context}
 Question:
 {question_text}
 
@@ -616,8 +878,7 @@ Return exactly a JSON object:
 No markdown, no wrappers, only valid JSON.
 """
     try:
-        response = client.chat.completions.create(
-            model=MODEL,
+        response = _call_openrouter_api(
             messages=[
                 {"role": "system", "content": "You are a grading assistant that outputs only valid JSON objects."},
                 {"role": "user", "content": prompt}
@@ -625,11 +886,16 @@ No markdown, no wrappers, only valid JSON.
             temperature=0.2,
             timeout=25.0
         )
+    except Exception as api_err:
+        print("DSA grading API call failed:", api_err)
+        raise api_err
+
+    try:
         content = response.choices[0].message.content
-        return _clean_json_response_custom(content)
-    except Exception as e:
-        print("Error evaluating user DSA code:", e)
+        return _clean_json_response(content)
+    except Exception as parse_err:
+        print("DSA grading JSON parse failed:", parse_err)
         return {
             "is_correct": False,
-            "explanation": f"Grading error: {str(e)}"
+            "explanation": f"Grading parsing error: {str(parse_err)}"
         }

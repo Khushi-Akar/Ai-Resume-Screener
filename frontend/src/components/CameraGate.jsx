@@ -358,6 +358,7 @@ export default function CameraGate({ onReady, questions = [], voiceError = '' })
         <button 
           onClick={() => {
             const camStream = streamRef.current;
+            screenStreamRef.current?.getTracks().forEach(track => track.stop());
             streamRef.current = null;
             screenStreamRef.current = null;
             onReady(camStream);

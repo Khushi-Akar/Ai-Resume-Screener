@@ -3,10 +3,11 @@ from sqlalchemy.orm import Session
 from sqlalchemy import func
 from typing import List
 import json
+import asyncio
 from models.database import get_db, ResumeSession, InterviewQuestion
 from models.schemas import QuestionResponse, AnswerSubmission, FeedbackResponse
 from services.rag_service import store_resume_in_vector_db, retrieve_relevant_context
-from services.llm_service import evaluate_answer, generate_conversational_next_question
+from services.llm_service import evaluate_answer, generate_conversational_next_question, handle_llm_exception
 router = APIRouter(prefix="/api/interview", tags=["interview"])
 @router.post("/prepare/{session_id}")
 async def prepare_interview(session_id: int, db: Session = Depends(get_db)):
@@ -60,11 +61,15 @@ async def submit_answer(
         n_results=3
     )
     # Call LLM to evaluate the answer
-    feedback_data = evaluate_answer(
-        question=question.question_text,
-        answer=submission.answer_transcript,
-        job_context=context
-    )
+    try:
+        feedback_data = await asyncio.to_thread(
+            evaluate_answer,
+            question=question.question_text,
+            answer=submission.answer_transcript,
+            job_context=context
+        )
+    except Exception as e:
+        handle_llm_exception(e)
     # Save the answer and feedback to DB
     question.user_answer = submission.answer_transcript
     question.ai_feedback = feedback_data["feedback"]
@@ -94,12 +99,16 @@ async def submit_answer(
     ]
 
     # Generate the next logical question or end the session
-    next_step = generate_conversational_next_question(
-        resume_text=session.resume_text,
-        job_description=session.job_description,
-        history=history,
-        max_questions=5  # asks 5 questions
-    )
+    try:
+        next_step = await asyncio.to_thread(
+            generate_conversational_next_question,
+            resume_text=session.resume_text,
+            job_description=session.job_description,
+            history=history,
+            max_questions=5  # asks 5 questions
+        )
+    except Exception as e:
+        handle_llm_exception(e)
 
     if next_step["done"] or not next_step["next_question"]:
         return FeedbackResponse(

@@ -26,11 +26,19 @@ const PHASE = {
 // ── Typewriter ────────────────────────────────────────────────────────────────
 function TypewriterText({ text, onDone, speed = 25 }) {
   const [shown, setShown] = useState('');
+  const onDoneRef = useRef(onDone);
+
+  // Keep the ref updated with the latest onDone callback
+  useEffect(() => {
+    onDoneRef.current = onDone;
+  }, [onDone]);
 
   useEffect(() => {
+    console.log('[DEBUG FRONTEND] TypewriterText useEffect run - text:', text);
     if (!text) {
+      console.log('[DEBUG FRONTEND] TypewriterText no text, calling onDone');
       setShown('');
-      onDone?.();
+      onDoneRef.current?.();
       return;
     }
 
@@ -40,13 +48,17 @@ function TypewriterText({ text, onDone, speed = 25 }) {
       idx++;
       setShown(text.slice(0, idx));
       if (idx >= text.length) {
+        console.log('[DEBUG FRONTEND] TypewriterText typing complete, calling onDone');
         clearInterval(interval);
-        onDone?.();
+        onDoneRef.current?.();
       }
     }, speed);
 
-    return () => clearInterval(interval);
-  }, [text, speed, onDone]);
+    return () => {
+      console.log('[DEBUG FRONTEND] TypewriterText useEffect cleanup');
+      clearInterval(interval);
+    };
+  }, [text, speed]);
 
   return (
     <span>
@@ -258,6 +270,8 @@ export default function ConversationalInterview() {
   const [currentQ, setCurrentQ]         = useState(null);
   const [typedAnswer, setTypedAnswer]   = useState('');
   const [qNumber, setQNumber]           = useState(0);
+
+  console.log('[DEBUG FRONTEND] ConversationalInterview Render - phase:', phase, 'qNumber:', qNumber, 'currentQ exists:', !!currentQ);
   const [actionLabel, setActionLabel]   = useState('');
   const [evaluation, setEvaluation]     = useState(null);
   const [violations, setViolations]     = useState([]);
@@ -271,6 +285,64 @@ export default function ConversationalInterview() {
   const textareaRef     = useRef(null);
   const faceCheckRef    = useRef(null);
   const activeRef       = useRef(false);
+
+  // --- Voice Mode State and Refs ---
+  const [isSpeaking, setIsSpeaking]     = useState(false);
+  const [isListening, setIsListening]   = useState(false);
+  const [voiceStatus, setVoiceStatus]   = useState('idle'); // 'idle' | 'speaking' | 'listening' | 'error'
+  const [voiceError, setVoiceError]     = useState('');
+
+  const synthesisUtteranceRef = useRef(null);
+  const recognitionRef        = useRef(null);
+  const isListeningRef        = useRef(false);
+  const isManualStopRef       = useRef(false);
+  const speechTimeoutRef      = useRef(null);
+  const baseTextRef           = useRef('');
+  const typedAnswerRef        = useRef(typedAnswer);
+
+  // Keep typedAnswerRef updated for use in callbacks
+  useEffect(() => {
+    typedAnswerRef.current = typedAnswer;
+  }, [typedAnswer]);
+
+  // Initialize Speech APIs once on mount
+  useEffect(() => {
+    const SpeechRecognition = window.SpeechRecognition || window.webkitSpeechRecognition;
+    if (typeof window !== 'undefined') {
+      if (SpeechRecognition) {
+        const rec = new SpeechRecognition();
+        rec.continuous = true;
+        rec.interimResults = true;
+        rec.lang = 'en-US';
+        recognitionRef.current = rec;
+      }
+      if (window.speechSynthesis) {
+        const u = new SpeechSynthesisUtterance();
+        u.rate = 0.9;
+        u.lang = 'en-US';
+        synthesisUtteranceRef.current = u;
+      }
+    }
+
+    return () => {
+      if (window.speechSynthesis) {
+        window.speechSynthesis.cancel();
+      }
+      if (recognitionRef.current) {
+        try {
+          recognitionRef.current.abort();
+        } catch (e) {
+          console.error('Error aborting recognition on unmount:', e);
+        }
+      }
+      if (speechTimeoutRef.current) {
+        clearTimeout(speechTimeoutRef.current);
+      }
+    };
+  }, []);
+
+
+
 
   const integrityScore = Math.max(0, 100 - violations.length * 12);
   const wordCount = typedAnswer.trim() ? typedAnswer.trim().split(/\s+/).filter(Boolean).length : 0;
@@ -351,22 +423,243 @@ export default function ConversationalInterview() {
     }
   }, [phase]);
 
+  // --- Voice Control Helpers ---
+  const startListening = useCallback(() => {
+    const SpeechRecognition = window.SpeechRecognition || window.webkitSpeechRecognition;
+    if (!SpeechRecognition) {
+      setVoiceError('Speech recognition not supported in this browser.');
+      setVoiceStatus('error');
+      return;
+    }
+
+    if (!recognitionRef.current) {
+      const rec = new SpeechRecognition();
+      rec.continuous = true;
+      rec.interimResults = true;
+      rec.lang = 'en-US';
+      recognitionRef.current = rec;
+    }
+
+    if (isListeningRef.current) {
+      console.log('[DEBUG VOICE] Speech recognition is already running.');
+      return;
+    }
+
+    baseTextRef.current = typedAnswerRef.current;
+    const rec = recognitionRef.current;
+
+    rec.onstart = () => {
+      isListeningRef.current = true;
+      setIsListening(true);
+      setVoiceStatus('listening');
+      setVoiceError('');
+    };
+
+    rec.onresult = (event) => {
+      let finalTranscript = '';
+      let interimTranscript = '';
+
+      for (let i = 0; i < event.results.length; ++i) {
+        if (event.results[i].isFinal) {
+          finalTranscript += event.results[i][0].transcript;
+        } else {
+          interimTranscript += event.results[i][0].transcript;
+        }
+      }
+
+      const currentTranscript = finalTranscript || interimTranscript;
+      if (currentTranscript) {
+        const spacing = baseTextRef.current ? ' ' : '';
+        setTypedAnswer(baseTextRef.current + spacing + currentTranscript);
+      }
+    };
+
+    rec.onerror = (event) => {
+      console.error('[DEBUG VOICE] SpeechRecognition error:', event);
+      if (event.error === 'aborted') {
+        return;
+      }
+      setVoiceError('Mic error: ' + (event.error || 'unknown error'));
+      if (event.error === 'not-allowed') {
+        setVoiceError('Mic access denied. Please allow microphone permissions.');
+      }
+      setIsListening(false);
+      isListeningRef.current = false;
+      setVoiceStatus('error');
+    };
+
+    rec.onend = () => {
+      console.log('[DEBUG VOICE] SpeechRecognition onend fired.');
+      isListeningRef.current = false;
+      setIsListening(false);
+      setVoiceStatus(prev => prev === 'error' ? 'error' : 'idle');
+    };
+
+    try {
+      rec.start();
+    } catch (e) {
+      console.error('[DEBUG VOICE] Exception starting recognition:', e);
+      setVoiceError('Failed to start microphone: ' + e.message);
+      setIsListening(false);
+      isListeningRef.current = false;
+      setVoiceStatus('error');
+    }
+  }, []);
+
+  const speakQuestion = useCallback((text) => {
+    if (!text) return;
+
+    if (window.speechSynthesis) {
+      window.speechSynthesis.cancel();
+    }
+
+    if (speechTimeoutRef.current) {
+      clearTimeout(speechTimeoutRef.current);
+      speechTimeoutRef.current = null;
+    }
+
+    if (recognitionRef.current && isListeningRef.current) {
+      try {
+        recognitionRef.current.abort();
+      } catch (e) {
+        console.error('[DEBUG VOICE] Error aborting recognition before synthesis:', e);
+      }
+    }
+
+    isManualStopRef.current = false;
+    setIsSpeaking(true);
+    setVoiceStatus('speaking');
+    setVoiceError('');
+
+    if (window.speechSynthesis) {
+      if (!synthesisUtteranceRef.current) {
+        const u = new SpeechSynthesisUtterance();
+        u.rate = 0.9;
+        u.lang = 'en-US';
+        synthesisUtteranceRef.current = u;
+      }
+
+      const utterance = synthesisUtteranceRef.current;
+      utterance.text = text;
+
+      const voices = window.speechSynthesis.getVoices();
+      const v = voices.find(x => x.lang.startsWith('en')) || voices[0];
+      if (v) utterance.voice = v;
+
+      utterance.onstart = () => {
+        setIsSpeaking(true);
+        setVoiceStatus('speaking');
+      };
+
+      utterance.onend = () => {
+        console.log('[DEBUG VOICE] SpeechSynthesisUtterance onend fired.');
+        setIsSpeaking(false);
+        setVoiceStatus('idle');
+
+        if (!isManualStopRef.current) {
+          speechTimeoutRef.current = setTimeout(() => {
+            startListening();
+          }, 400);
+        }
+      };
+
+      utterance.onerror = (event) => {
+        console.error('[DEBUG VOICE] SpeechSynthesisUtterance error:', event);
+        setIsSpeaking(false);
+        setVoiceStatus('error');
+        setVoiceError('Speech synthesis failed: ' + (event.error || 'unknown error'));
+      };
+
+      window.speechSynthesis.speak(utterance);
+    } else {
+      setVoiceError('Speech synthesis not supported in this browser.');
+      setVoiceStatus('error');
+    }
+  }, [startListening]);
+
+  // Auto-play when question changes
+  useEffect(() => {
+    if (phase === PHASE.QUESTION && currentQ?.question) {
+      speakQuestion(currentQ.question);
+    }
+    return () => {
+      if (speechTimeoutRef.current) {
+        clearTimeout(speechTimeoutRef.current);
+      }
+      if (window.speechSynthesis) {
+        window.speechSynthesis.cancel();
+      }
+    };
+  }, [currentQ?.question, phase, speakQuestion]);
+
+  const handleStopAll = useCallback(() => {
+    isManualStopRef.current = true;
+    if (speechTimeoutRef.current) {
+      clearTimeout(speechTimeoutRef.current);
+      speechTimeoutRef.current = null;
+    }
+    if (window.speechSynthesis) {
+      window.speechSynthesis.cancel();
+    }
+    setIsSpeaking(false);
+
+    if (recognitionRef.current && isListeningRef.current) {
+      try {
+        recognitionRef.current.stop();
+      } catch (e) {
+        console.error('[DEBUG VOICE] Error stopping recognition on manual stop:', e);
+      }
+    }
+    setIsListening(false);
+    setVoiceStatus('idle');
+  }, []);
+
+  const cleanUpAudioAndSpeech = useCallback(() => {
+    isManualStopRef.current = true;
+    if (speechTimeoutRef.current) {
+      clearTimeout(speechTimeoutRef.current);
+      speechTimeoutRef.current = null;
+    }
+    if (window.speechSynthesis) {
+      window.speechSynthesis.cancel();
+    }
+    if (recognitionRef.current && isListeningRef.current) {
+      try {
+        recognitionRef.current.abort();
+      } catch (e) {
+        console.error('[DEBUG VOICE] Error aborting recognition during cleanup:', e);
+      }
+    }
+    setIsSpeaking(false);
+    setIsListening(false);
+    setVoiceStatus('idle');
+  }, []);
+
   const handleSubmit = useCallback(async () => {
-    if (!typedAnswer.trim() || !currentQ) return;
+    console.log('[DEBUG FRONTEND] handleSubmit called. typedAnswer:', typedAnswer, 'currentQ:', currentQ);
+    cleanUpAudioAndSpeech();
+    if (!typedAnswer.trim() || !currentQ) {
+      console.warn('[DEBUG FRONTEND] handleSubmit validation failed. typedAnswer empty or currentQ null');
+      return;
+    }
     const answer = typedAnswer.trim();
     setTypedAnswer('');
     setPhase(PHASE.SUBMITTING);
     setError('');
 
     try {
+      console.log('[DEBUG FRONTEND] Calling respondToConversation...');
       const result = await respondToConversation(sessionId, answer);
+      console.log('[DEBUG FRONTEND] respondToConversation response:', result);
 
       if (result.is_last || result.action === 'CLOSE') {
+        console.log('[DEBUG FRONTEND] Interview is complete. Transitioning to EVALUATING.');
         setPhase(PHASE.EVALUATING);
         try {
           const evalResult = await evaluateConversation(sessionId);
           setEvaluation(evalResult);
         } catch(e) {
+          console.error('[DEBUG FRONTEND] evaluateConversation failed:', e);
           setEvaluation(null);
         }
         setPhase(PHASE.DONE);
@@ -387,23 +680,31 @@ export default function ConversationalInterview() {
       setPhase(PHASE.QUESTION);
       setTimeout(() => textareaRef.current?.focus(), 150);
     } catch(e) {
+      console.error('[DEBUG FRONTEND] handleSubmit exception:', e);
       setError('Something went wrong. Please try again.');
       setPhase(PHASE.QUESTION);
     }
-  }, [typedAnswer, currentQ, sessionId, qNumber]);
+  }, [typedAnswer, currentQ, sessionId, qNumber, cleanUpAudioAndSpeech]);
 
   // ── Skip Question ──────────────────────────────────────────────────────────
   const handleSkip = useCallback(async () => {
+    console.log('[DEBUG FRONTEND] handleSkip called');
+    cleanUpAudioAndSpeech();
     setTypedAnswer('');
     setPhase(PHASE.SUBMITTING);
     try {
+      console.log('[DEBUG FRONTEND] Calling respondToConversation (skip)...');
       const result = await respondToConversation(sessionId, "I'd like to skip this question.");
+      console.log('[DEBUG FRONTEND] respondToConversation (skip) response:', result);
       if (result.is_last || result.action === 'CLOSE') {
+        console.log('[DEBUG FRONTEND] Skip led to complete. Transitioning to EVALUATING.');
         setPhase(PHASE.EVALUATING);
         try {
           const e = await evaluateConversation(sessionId);
           setEvaluation(e);
-        } catch(e) {}
+        } catch(e) {
+          console.error('[DEBUG FRONTEND] evaluateConversation (skip) failed:', e);
+        }
         setPhase(PHASE.DONE);
         return;
       }
@@ -412,26 +713,37 @@ export default function ConversationalInterview() {
       setPhase(PHASE.QUESTION);
       setTimeout(() => textareaRef.current?.focus(), 150);
     } catch(e) {
+      console.error('[DEBUG FRONTEND] handleSkip exception:', e);
       setPhase(PHASE.QUESTION);
     }
-  }, [sessionId, qNumber]);
+  }, [sessionId, qNumber, cleanUpAudioAndSpeech]);
 
   // ── Countdown Done ─────────────────────────────────────────────────────────
   const handleCountdownDone = useCallback(async () => {
+    console.log('[DEBUG FRONTEND] handleCountdownDone called');
+    if (activeRef.current) {
+      console.log('[DEBUG FRONTEND] handleCountdownDone already active, ignoring');
+      return;
+    }
     activeRef.current = true;
     setPhase(PHASE.SUBMITTING);
     setError('');
     console.log('Countdown done, calling startConversation for session:', sessionId);
 
     const controller = new AbortController();
-    const timeout = setTimeout(() => controller.abort(), 30000); // 30 second timeout
+    const timeout = setTimeout(() => {
+      console.warn('[DEBUG FRONTEND] startConversation request timed out after 30 seconds');
+      controller.abort();
+    }, 30000); // 30 second timeout
 
     try {
+      console.log('[DEBUG FRONTEND] Calling startConversation...');
       const result = await startConversation(sessionId, controller.signal);
       clearTimeout(timeout);
       console.log('Got first question:', result);
 
       if (!result || !result.question) {
+        console.warn('[DEBUG FRONTEND] startConversation result invalid or question empty:', result);
         setError('Could not get first question. Please refresh and try again.');
         return;
       }
@@ -452,14 +764,56 @@ export default function ConversationalInterview() {
     }
   }, [sessionId]);
 
+  const handleCameraReady = useCallback((stream) => {
+    cameraStream.current = stream;
+    pendingStream.current = stream;
+    activeRef.current = false;
+    setPhase(PHASE.COUNTDOWN);
+  }, []);
+
   // ── Render Gates ───────────────────────────────────────────────────────────
+  if (error && phase === PHASE.CAMERA_SETUP) {
+    return (
+      <div style={{ maxWidth: 540, margin: '48px auto', padding: '24px', background: '#FCEBEB', border: '0.5px solid #F09595', borderRadius: 12, color: '#791F1F', textAlign: 'center' }}>
+        <div style={{ width: 48, height: 48, borderRadius: '50%', background: '#FCEBEB', display: 'flex', alignItems: 'center', justifyContent: 'center', margin: '0 auto 16px', border: '2px solid #E24B4A' }}>
+          <i className="ti ti-alert-triangle" style={{ fontSize: 24, color: '#E24B4A' }} aria-hidden="true" />
+        </div>
+        <h3 style={{ fontSize: 16, fontWeight: 600, marginBottom: 8, color: '#791F1F' }}>Interview Initialization Failed</h3>
+        <p style={{ fontSize: 13, marginBottom: 20, color: '#5C1D1D', lineHeight: 1.5 }}>{error}</p>
+        <button 
+          onClick={() => { setError(''); setPhase(PHASE.CAMERA_SETUP); }} 
+          style={{ background: '#378ADD', color: '#fff', border: 'none', padding: '10px 20px', borderRadius: 8, cursor: 'pointer', fontSize: 13, fontWeight: 500 }}
+        >
+          Try Again
+        </button>
+      </div>
+    );
+  }
+
+  if (phase === PHASE.SUBMITTING && !currentQ) {
+    return (
+      <div style={{ textAlign: 'center', padding: '5rem 2rem' }}>
+        <style>{`
+          @keyframes spin {
+            0% { transform: rotate(0deg); }
+            100% { transform: rotate(360deg); }
+          }
+        `}</style>
+        <div style={{ width: 64, height: 64, borderRadius: '50%', background: '#EEEDFE', display: 'flex', alignItems: 'center', justifyContent: 'center', margin: '0 auto 16px' }}>
+          <i className="ti ti-loader" style={{ fontSize: 28, color: '#7F77DD', animation: 'spin 1.5s linear infinite' }} aria-hidden="true" />
+        </div>
+        <h3 style={{ fontSize: 18, fontWeight: 500, margin: '0 0 8px', color: 'var(--color-text-primary)' }}>
+          Preparing your interview...
+        </h3>
+        <p style={{ fontSize: 13, color: 'var(--color-text-secondary)' }}>
+          AI is analyzing your resume and generating custom questions.
+        </p>
+      </div>
+    );
+  }
+
   if (phase === PHASE.CAMERA_SETUP) {
-    return <CameraGate onReady={(stream) => {
-      cameraStream.current = stream;
-      pendingStream.current = stream;
-      activeRef.current = false;
-      setPhase(PHASE.COUNTDOWN);
-    }} />;
+    return <CameraGate onReady={handleCameraReady} />;
   }
 
   if (phase === PHASE.COUNTDOWN) {
@@ -584,40 +938,118 @@ export default function ConversationalInterview() {
             </div>
           </div>
 
-          {/* TTS buttons */}
+          {/* TTS and Voice mode controls */}
           {phase === PHASE.QUESTION && currentQ?.question && (
-            <div style={{ display: 'flex', gap: 8 }}>
-              <button
-                onClick={() => {
-                  if (!currentQ?.question) return;
-                  window.speechSynthesis.cancel();
-                  const u = new SpeechSynthesisUtterance(currentQ.question);
-                  u.rate = 0.9;
-                  u.lang = 'en-US';
-                  const voices = window.speechSynthesis.getVoices();
-                  const v = voices.find(x => x.lang.startsWith('en')) || voices[0];
-                  if (v) u.voice = v;
-                  window.speechSynthesis.speak(u);
-                }}
-                style={{
-                  background: 'none', border: '0.5px solid var(--color-border-secondary)',
-                  borderRadius: 6, padding: '4px 10px', fontSize: 11, cursor: 'pointer',
-                  color: 'var(--color-text-secondary)', marginBottom: 8, display: 'flex',
-                  alignItems: 'center', gap: 5
-                }}
-              >
-                🔊 Hear question
-              </button>
-              <button
-                onClick={() => window.speechSynthesis.cancel()}
-                style={{
-                  background: 'none', border: '0.5px solid var(--color-border-secondary)',
-                  borderRadius: 6, padding: '4px 10px', fontSize: 11, cursor: 'pointer',
-                  color: 'var(--color-text-secondary)', marginBottom: 8
-                }}
-              >
-                ⏹ Stop
-              </button>
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 6, marginBottom: 8 }}>
+              <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
+                <style>{`
+                  .voice-dot-speaking {
+                    width: 8px; height: 8px; background: #378ADD; border-radius: 50%;
+                    animation: pulse-speaking 1.2s infinite ease-in-out;
+                  }
+                  .voice-dot-listening {
+                    width: 8px; height: 8px; background: #1D9E75; border-radius: 50%;
+                    animation: pulse-listening 1s infinite ease-in-out;
+                  }
+                  @keyframes pulse-speaking {
+                    0% { transform: scale(0.8); opacity: 0.5; }
+                    50% { transform: scale(1.2); opacity: 1; }
+                    100% { transform: scale(0.8); opacity: 0.5; }
+                  }
+                  @keyframes pulse-listening {
+                    0% { transform: scale(0.8); box-shadow: 0 0 0 0 rgba(29, 158, 117, 0.7); }
+                    70% { transform: scale(1.1); box-shadow: 0 0 0 6px rgba(29, 158, 117, 0); }
+                    100% { transform: scale(0.8); box-shadow: 0 0 0 0 rgba(29, 158, 117, 0); }
+                  }
+                `}</style>
+                <button
+                  onClick={() => speakQuestion(currentQ.question)}
+                  disabled={isSpeaking}
+                  style={{
+                    background: isSpeaking ? 'var(--color-background-secondary)' : 'none',
+                    border: '0.5px solid var(--color-border-secondary)',
+                    borderRadius: 6, padding: '5px 12px', fontSize: 11, cursor: isSpeaking ? 'not-allowed' : 'pointer',
+                    color: isSpeaking ? 'var(--color-text-tertiary)' : 'var(--color-text-secondary)',
+                    display: 'flex', alignItems: 'center', gap: 5, fontWeight: 500
+                  }}
+                >
+                  🔊 {isSpeaking ? 'Interviewer Speaking...' : 'Hear question'}
+                </button>
+
+                {isListening ? (
+                  <button
+                    onClick={() => {
+                      isManualStopRef.current = true;
+                      if (recognitionRef.current) {
+                        try { recognitionRef.current.stop(); } catch (e) {}
+                      }
+                    }}
+                    style={{
+                      background: 'none', border: '0.5px solid #F09595',
+                      borderRadius: 6, padding: '5px 12px', fontSize: 11, cursor: 'pointer',
+                      color: '#E24B4A', display: 'flex', alignItems: 'center', gap: 5, fontWeight: 500
+                    }}
+                  >
+                    🛑 Stop Listening
+                  </button>
+                ) : (
+                  <button
+                    onClick={() => {
+                      isManualStopRef.current = false;
+                      startListening();
+                    }}
+                    disabled={isSpeaking}
+                    style={{
+                      background: isSpeaking ? 'var(--color-background-secondary)' : 'none',
+                      border: '0.5px solid var(--color-border-secondary)',
+                      borderRadius: 6, padding: '5px 12px', fontSize: 11, cursor: isSpeaking ? 'not-allowed' : 'pointer',
+                      color: isSpeaking ? 'var(--color-text-tertiary)' : 'var(--color-text-secondary)',
+                      display: 'flex', alignItems: 'center', gap: 5, fontWeight: 500
+                    }}
+                  >
+                    🎙 Start Voice Input
+                  </button>
+                )}
+
+                {(isSpeaking || isListening) && (
+                  <button
+                    onClick={handleStopAll}
+                    style={{
+                      background: 'none', border: '0.5px solid var(--color-border-secondary)',
+                      borderRadius: 6, padding: '5px 12px', fontSize: 11, cursor: 'pointer',
+                      color: 'var(--color-text-secondary)', fontWeight: 500
+                    }}
+                  >
+                    ⏹ Interrupt/Stop All
+                  </button>
+                )}
+
+                {/* Voice Status Indicator */}
+                <div style={{ display: 'flex', alignItems: 'center', gap: 6, marginLeft: 'auto', fontSize: 11 }}>
+                  {voiceStatus === 'speaking' && (
+                    <span style={{ color: '#378ADD', display: 'flex', alignItems: 'center', gap: 4 }}>
+                      <span className="voice-dot-speaking" /> Interviewer speaking...
+                    </span>
+                  )}
+                  {voiceStatus === 'listening' && (
+                    <span style={{ color: '#1D9E75', display: 'flex', alignItems: 'center', gap: 4, fontWeight: 500 }}>
+                      <span className="voice-dot-listening" /> Mic active · Speak now
+                    </span>
+                  )}
+                  {voiceStatus === 'idle' && (
+                    <span style={{ color: 'var(--color-text-tertiary)' }}>Voice mode ready</span>
+                  )}
+                  {voiceStatus === 'error' && (
+                    <span style={{ color: '#E24B4A', fontWeight: 500 }}>Voice system error</span>
+                  )}
+                </div>
+              </div>
+
+              {voiceError && (
+                <div style={{ fontSize: 11, color: '#E24B4A', background: '#FCEBEB', padding: '6px 10px', borderRadius: 6, border: '0.5px solid #F09595', marginTop: 4 }}>
+                  ⚠ {voiceError}
+                </div>
+              )}
             </div>
           )}
 

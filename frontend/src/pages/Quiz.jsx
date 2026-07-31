@@ -1,7 +1,12 @@
 import React, { useState, useEffect, useRef, useCallback } from 'react';
 import { useNavigate, useParams } from 'react-router-dom';
 import Editor from '@monaco-editor/react';
+import ReactMarkdown from 'react-markdown';
 import { getRoleQuiz, submitQuizAnswerDetailed, getSessionResults } from '../api/client';
+
+const PROGRAMMING_LANGUAGES = ['Python', 'Java', 'C++', 'C', 'JavaScript', 'Go', 'Rust'];
+
+const TOTAL_QUIZ_TIME_LIMIT = 40 * 60; // 40 minutes in seconds
 
 export default function Quiz() {
   const navigate = useNavigate();
@@ -14,7 +19,9 @@ export default function Quiz() {
   const [answers, setAnswers] = useState({});
   const [results, setResults] = useState({});
   const [phase, setPhase] = useState('loading'); // loading | intro | question | feedback | done
+  const [totalTimeLeft, setTotalTimeLeft] = useState(TOTAL_QUIZ_TIME_LIMIT);
   const [timeLeft, setTimeLeft] = useState(60);
+  const [expandedQuestions, setExpandedQuestions] = useState({});
   const [selectedOption, setSelectedOption] = useState('');
   const [textAnswer, setTextAnswer] = useState('');
   const [score, setScore] = useState(0);
@@ -22,10 +29,12 @@ export default function Quiz() {
   const [sessionResultsData, setSessionResultsData] = useState(null);
   const [grading, setGrading] = useState(false);
   const [errorMsg, setErrorMsg] = useState('');
+  const [selectedLanguage, setSelectedLanguage] = useState('Python');
 
   // Refs
   const timerRef = useRef(null);
   const startTimeRef = useRef(null);
+  const handleAutoSubmitRef = useRef(null);
 
   // Fetch quiz on mount or sessionId changes
   const initQuiz = useCallback(async () => {
@@ -40,10 +49,15 @@ export default function Quiz() {
       setAnswers({});
       setResults({});
       setScore(0);
+      setTotalTimeLeft(TOTAL_QUIZ_TIME_LIMIT);
       setPhase('intro');
     } catch (err) {
       console.error(err);
-      setErrorMsg('Failed to load personalized quiz. Please verify backend is running.');
+      if (err.code === 'ECONNABORTED' || err.message?.includes('timeout')) {
+        setErrorMsg('Quiz generation timed out, please try again.');
+      } else {
+        setErrorMsg(err.response?.data?.detail || 'Failed to load personalized quiz. Please verify backend is running.');
+      }
       setPhase('intro');
     }
   }, [sessionId]);
@@ -54,30 +68,69 @@ export default function Quiz() {
 
   const currentQuestion = questions[currentIndex];
 
-  // Timer setup for current question
+  // Track start time of current question for time analysis stats
   useEffect(() => {
     if (phase === 'question' && currentQuestion) {
-      const limit = currentQuestion.time_limit || 60;
-      setTimeLeft(limit);
       startTimeRef.current = Date.now();
+      setTimeLeft(currentQuestion.time_limit || 60);
+    }
+  }, [phase, currentIndex, currentQuestion]);
 
-      timerRef.current = setInterval(() => {
-        setTimeLeft((prev) => {
+  // Overall Quiz countdown timer
+  useEffect(() => {
+    let interval = null;
+    if ((phase === 'question' || phase === 'feedback') && questions.length > 0) {
+      interval = setInterval(() => {
+        setTotalTimeLeft((prev) => {
           if (prev <= 1) {
-            clearInterval(timerRef.current);
-            // Auto submit when timer runs out
-            handleAutoSubmit();
+            clearInterval(interval);
+            handleQuizTimeOut();
             return 0;
           }
           return prev - 1;
         });
+        if (phase === 'question') {
+          setTimeLeft((prev) => {
+            if (prev <= 1) {
+              if (handleAutoSubmitRef.current) {
+                handleAutoSubmitRef.current();
+              }
+              return 0;
+            }
+            return prev - 1;
+          });
+        }
       }, 1000);
     }
 
     return () => {
-      if (timerRef.current) clearInterval(timerRef.current);
+      if (interval) clearInterval(interval);
     };
-  }, [phase, currentIndex]);
+  }, [phase, questions.length]);
+
+  const handleQuizTimeOut = async () => {
+    setPhase('loading');
+    if (timerRef.current) clearInterval(timerRef.current);
+
+    // Auto submit all remaining questions as skipped/timed out
+    for (let i = currentIndex; i < questions.length; i++) {
+      const q = questions[i];
+      try {
+        await submitQuizAnswerDetailed(q.id, "Skipped (Timeout)", 0);
+      } catch (err) {
+        console.error(`Failed to submit timeout for question ${q.id}:`, err);
+      }
+    }
+
+    // Load final results
+    try {
+      const resultsData = await getSessionResults(sessionId);
+      setSessionResultsData(resultsData);
+    } catch (err) {
+      console.error('Failed to load final stats:', err);
+    }
+    setPhase('done');
+  };
 
   const handleStartQuiz = () => {
     setPhase('question');
@@ -87,6 +140,10 @@ export default function Quiz() {
     const isMcq = currentQuestion?.question_type === 'mcq';
     handleSubmitAnswer(isMcq ? '' : "I'd like to skip this question.");
   };
+
+  useEffect(() => {
+    handleAutoSubmitRef.current = handleAutoSubmit;
+  }, [handleAutoSubmit]);
 
   const handleSkip = () => {
     handleSubmitAnswer("I'd like to skip this question.");
@@ -99,8 +156,7 @@ export default function Quiz() {
       ? Math.round((Date.now() - startTimeRef.current) / 1000)
       : 5;
 
-    const limit = currentQuestion?.time_limit || 60;
-    const finalTimeTaken = Math.min(timeTaken, limit) || 1;
+    const finalTimeTaken = timeTaken || 1;
 
     let ansText = '';
     if (forcedAnswer !== undefined) {
@@ -114,7 +170,13 @@ export default function Quiz() {
 
     try {
       setGrading(true);
-      const res = await submitQuizAnswerDetailed(currentQuestion.id, ansText, finalTimeTaken);
+      const isDsa = currentQuestion.category === 'dsa';
+      const res = await submitQuizAnswerDetailed(
+        currentQuestion.id,
+        ansText,
+        finalTimeTaken,
+        isDsa ? selectedLanguage : null
+      );
 
       setResults(prev => ({
         ...prev,
@@ -129,13 +191,8 @@ export default function Quiz() {
         setScore(prev => prev + 1);
       }
 
-      setPhase('feedback');
       setGrading(false);
-
-      // Auto-advance after 3 seconds
-      setTimeout(() => {
-        advanceNext();
-      }, 3000);
+      advanceNext();
 
     } catch (err) {
       console.error(err);
@@ -149,10 +206,7 @@ export default function Quiz() {
           explanation: 'Could not communicate with backend for grading.'
         }
       }));
-      setPhase('feedback');
-      setTimeout(() => {
-        advanceNext();
-      }, 3000);
+      advanceNext();
     }
   };
 
@@ -201,6 +255,29 @@ export default function Quiz() {
           className="bg-blue-600 text-white px-6 py-2.5 rounded-xl font-medium hover:bg-blue-700 transition"
         >
           Go to Upload
+        </button>
+      </div>
+    );
+  }
+
+  // Error Screen
+  if (errorMsg && questions.length === 0) {
+    return (
+      <div className="flex flex-col items-center justify-center py-20 bg-white border border-gray-200 rounded-xl p-8 max-w-2xl mx-auto text-center space-y-4 shadow-sm mt-8">
+        <div className="w-16 h-16 bg-red-50 text-red-650 border border-red-200 rounded-full flex items-center justify-center mx-auto text-3xl font-semibold">
+          ⚠️
+        </div>
+        <h3 className="font-semibold text-gray-800 text-lg">
+          Quiz Generation Failed
+        </h3>
+        <p className="text-sm text-gray-500 max-w-md">
+          {errorMsg}
+        </p>
+        <button
+          onClick={initQuiz}
+          className="bg-purple-600 text-white px-6 py-2.5 rounded-xl font-medium hover:bg-purple-700 transition shadow-sm"
+        >
+          Retry Generating Quiz
         </button>
       </div>
     );
@@ -293,40 +370,40 @@ export default function Quiz() {
           </div>
         </div>
 
-        {/* Badges and Timer Card */}
+        {/* Overall Quiz Timer Header */}
         <div className="bg-white border border-gray-200 rounded-xl p-4 flex items-center justify-between shadow-sm">
-          <div className="flex gap-2">
-            <span 
-              className="text-xs font-semibold px-3 py-1 rounded-full uppercase border"
-              style={{ background: catColors.bg, color: catColors.text, borderColor: catColors.border }}
-            >
-              {catColors.label}
-            </span>
-            <span className="text-xs font-semibold bg-gray-100 text-gray-600 border border-gray-200 px-3 py-1 rounded-full uppercase capitalize">
-              {currentQuestion.difficulty}
+          <div className="flex items-center gap-2 text-gray-700 dark:text-gray-250">
+            <span className="text-lg">⏱️</span>
+            <span className="font-semibold text-sm">Total Quiz Time Remaining:</span>
+            <span className={`font-mono text-lg font-bold ${
+              totalTimeLeft < 5 * 60 ? 'text-red-600 animate-pulse' : 'text-purple-700'
+            }`}>
+              {Math.floor(totalTimeLeft / 60)}:{(totalTimeLeft % 60).toString().padStart(2, '0')}
             </span>
           </div>
+          <div className="text-xs font-semibold text-gray-500">
+            Manage your pace across the remaining {qCount - currentIndex} questions
+          </div>
+        </div>
 
-          {phase === 'question' && (
-            <div className="flex items-center gap-3">
-              <span className="text-sm font-semibold" style={{ color: timerColor }}>
-                ⏱️ {timeLeft}s left
-              </span>
-              <div className="w-32 bg-gray-100 h-2 rounded-full overflow-hidden border border-gray-200">
-                <div 
-                  className="h-full transition-all duration-1000"
-                  style={{ width: `${timeRatio * 100}%`, backgroundColor: timerColor }}
-                />
-              </div>
-            </div>
-          )}
+        {/* Badges Card */}
+        <div className="bg-white border border-gray-200 rounded-xl p-4 flex gap-2 shadow-sm">
+          <span 
+            className="text-xs font-semibold px-3 py-1 rounded-full uppercase border"
+            style={{ background: catColors.bg, color: catColors.text, borderColor: catColors.border }}
+          >
+            {catColors.label}
+          </span>
+          <span className="text-xs font-semibold bg-gray-100 text-gray-600 border border-gray-200 px-3 py-1 rounded-full uppercase capitalize">
+            {currentQuestion.difficulty}
+          </span>
         </div>
 
         {/* Question Statement */}
         <div className="bg-white border border-gray-200 rounded-2xl p-6 shadow-sm space-y-4">
-          <h3 className="text-lg font-bold text-gray-900 leading-relaxed whitespace-pre-wrap">
-            {currentQuestion.question_text}
-          </h3>
+          <div className="text-lg font-bold text-gray-900 leading-relaxed markdown-container">
+            <ReactMarkdown>{currentQuestion.question_text}</ReactMarkdown>
+          </div>
         </div>
 
         {/* Answer Box */}
@@ -362,17 +439,44 @@ export default function Quiz() {
                 })}
               </div>
             ) : (
-              <div className="border border-gray-200 rounded-xl overflow-hidden bg-white shadow-sm">
-                <div className="bg-gray-50 border-b border-gray-200 px-4 py-2 flex items-center justify-between text-xs text-gray-500 font-medium">
-                  <span>Python / Answer Editor</span>
-                  <span>Instant Grading Enabled</span>
+              <div className="space-y-3">
+                {currentQuestion.category === 'dsa' && (
+                  <div className="flex items-center gap-2">
+                    <label htmlFor="language-select" className="text-xs font-semibold text-gray-600 dark:text-gray-400">
+                      Select Programming Language:
+                    </label>
+                    <select
+                      id="language-select"
+                      value={selectedLanguage}
+                      onChange={(e) => setSelectedLanguage(e.target.value)}
+                      className="text-xs bg-white border border-gray-300 rounded px-2.5 py-1 text-gray-700 focus:outline-none focus:ring-1 focus:ring-purple-500 font-medium cursor-pointer"
+                    >
+                      {PROGRAMMING_LANGUAGES.map((lang) => (
+                        <option key={lang} value={lang}>
+                          {lang}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                )}
+                <div className="border border-gray-200 rounded-xl overflow-hidden bg-white shadow-sm">
+                  <div className="bg-gray-50 border-b border-gray-200 px-4 py-2 flex items-center justify-between text-xs text-gray-500 font-medium">
+                    <span>
+                      {currentQuestion.category === 'dsa' ? `${selectedLanguage} / Answer Editor` : 'Answer Editor'}
+                    </span>
+                    <span>Auto-saves Answer</span>
+                  </div>
+                  <textarea
+                    value={textAnswer}
+                    onChange={(e) => setTextAnswer(e.target.value)}
+                    placeholder={
+                      currentQuestion.category === 'dsa'
+                        ? `Write your ${selectedLanguage} solution here...`
+                        : "Provide your solution implementation or textual answer here..."
+                    }
+                    className="w-full h-48 p-4 font-mono text-sm focus:outline-none resize-none"
+                  />
                 </div>
-                <textarea
-                  value={textAnswer}
-                  onChange={(e) => setTextAnswer(e.target.value)}
-                  placeholder="Provide your solution implementation or textual answer here..."
-                  className="w-full h-48 p-4 font-mono text-sm focus:outline-none resize-none"
-                />
               </div>
             )}
 
@@ -380,7 +484,8 @@ export default function Quiz() {
             <div className="flex items-center justify-between pt-4">
               <button
                 onClick={handleSkip}
-                className="bg-transparent border border-gray-300 text-gray-500 hover:bg-gray-50 px-6 py-3 rounded-xl font-medium transition"
+                disabled={grading}
+                className="bg-transparent border border-gray-300 text-gray-500 hover:bg-gray-50 px-6 py-3 rounded-xl font-medium transition disabled:opacity-50"
               >
                 Skip Question →
               </button>
@@ -398,28 +503,41 @@ export default function Quiz() {
         {/* Slides-in feedback card */}
         {phase === 'feedback' && currentFeedback && (
           <div className="fixed bottom-6 left-6 right-6 max-w-3xl mx-auto z-50 animate-in slide-in-from-bottom duration-300">
-            <div className={`border p-5 rounded-xl shadow-lg space-y-3 ${
-              currentFeedback.is_correct 
-                ? 'border-green-200 bg-green-50 text-green-900' 
-                : 'border-red-200 bg-red-50 text-red-900'
-            }`}>
-              <div className="flex items-center justify-between">
-                <span className="font-bold text-base flex items-center gap-2">
-                  {currentFeedback.is_correct ? '✓ Correct Answer!' : '✗ Incorrect Answer'}
-                </span>
-                <span className="text-xs opacity-80">Advancing in 3s...</span>
-              </div>
-              
-              {!currentFeedback.is_correct && (
-                <p className="text-sm font-semibold">
-                  Correct Option was: <span className="font-mono bg-white/70 px-2 py-0.5 rounded border border-red-200">{currentFeedback.correct_answer}</span>
-                </p>
-              )}
+            {(() => {
+              const isSkipped = answers[currentQuestion.id] === "I'd like to skip this question." || 
+                               answers[currentQuestion.id] === "Skipped (Timeout)" || 
+                               answers[currentQuestion.id] === "";
+              const cardBgClass = currentFeedback.is_correct
+                ? 'border-green-200 bg-green-50 text-green-900'
+                : isSkipped
+                ? 'border-yellow-250 bg-yellow-50 text-yellow-900'
+                : 'border-red-200 bg-red-50 text-red-900';
+              const titleText = currentFeedback.is_correct
+                ? '✓ Correct Answer!'
+                : isSkipped
+                ? '➡️ Question Skipped'
+                : '✗ Incorrect Answer';
+              return (
+                <div className={`border p-5 rounded-xl shadow-lg space-y-3 ${cardBgClass}`}>
+                  <div className="flex items-center justify-between">
+                    <span className="font-bold text-base flex items-center gap-2">
+                      {titleText}
+                    </span>
+                    <span className="text-xs opacity-80">Advancing in 3s...</span>
+                  </div>
+                  
+                  {!currentFeedback.is_correct && (
+                    <p className="text-sm font-semibold">
+                      Correct Option was: <span className="font-mono bg-white/70 px-2 py-0.5 rounded border border-red-200">{currentFeedback.correct_answer}</span>
+                    </p>
+                  )}
 
-              <p className="text-xs leading-relaxed opacity-90 whitespace-pre-wrap">
-                <strong>Explanation:</strong> {currentFeedback.explanation}
-              </p>
-            </div>
+                  <p className="text-xs leading-relaxed opacity-90 whitespace-pre-wrap">
+                    <strong>Explanation:</strong> {currentFeedback.explanation}
+                  </p>
+                </div>
+              );
+            })()}
           </div>
         )}
       </div>
@@ -521,7 +639,12 @@ export default function Quiz() {
 
         {/* Detailed Question Review Table */}
         <div className="bg-white border border-gray-200 rounded-2xl p-6 shadow-sm space-y-4 overflow-hidden">
-          <h3 className="font-bold text-gray-900">Attempt Details</h3>
+          <div className="flex flex-col md:flex-row md:items-center justify-between gap-2 border-b border-gray-100 pb-3">
+            <div>
+              <h3 className="font-bold text-gray-900">Attempt Details</h3>
+              <p className="text-xs text-gray-400 mt-0.5">Click on any question row to view the full question, correct answers, and AI feedback/explanations.</p>
+            </div>
+          </div>
           <div className="overflow-x-auto">
             <table className="w-full text-left text-sm text-gray-500">
               <thead className="text-xs text-gray-700 uppercase bg-gray-50 font-bold border-b border-gray-100">
@@ -531,26 +654,75 @@ export default function Quiz() {
                   <th scope="col" className="px-6 py-3">Question</th>
                   <th scope="col" className="px-6 py-3">Result</th>
                   <th scope="col" className="px-6 py-3 text-center">Time</th>
+                  <th scope="col" className="px-4 py-3 text-center">Details</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-gray-100">
-                {sessionResultsData.results?.map((resItem, idx) => (
-                  <tr key={idx} className="hover:bg-gray-50/50">
-                    <td className="px-6 py-4 font-bold text-gray-900">{idx + 1}</td>
-                    <td className="px-6 py-4 capitalize font-medium text-xs text-purple-700">{resItem.category}</td>
-                    <td className="px-6 py-4 max-w-sm truncate text-gray-700" title={resItem.question_text}>{resItem.question_text}</td>
-                    <td className="px-6 py-4">
-                      <span className={`px-2.5 py-0.5 rounded-full text-xs font-semibold ${
-                        resItem.is_correct 
-                          ? 'bg-green-50 text-green-700 border border-green-200' 
-                          : 'bg-red-50 text-red-700 border border-red-200'
-                      }`}>
-                        {resItem.is_correct ? 'Correct' : 'Incorrect'}
-                      </span>
-                    </td>
-                    <td className="px-6 py-4 text-center text-gray-700">{resItem.time_taken_seconds}s</td>
-                  </tr>
-                ))}
+                {sessionResultsData.results?.map((resItem, idx) => {
+                  const isSkipped = resItem.user_answer === "I'd like to skip this question." || 
+                                    resItem.user_answer === "Skipped (Timeout)" || 
+                                    resItem.user_answer === "";
+                  const isExpanded = !!expandedQuestions[idx];
+                  return (
+                    <React.Fragment key={idx}>
+                      <tr 
+                        onClick={() => setExpandedQuestions(prev => ({ ...prev, [idx]: !prev[idx] }))}
+                        className="hover:bg-gray-50/50 cursor-pointer transition-colors"
+                      >
+                        <td className="px-6 py-4 font-bold text-gray-900">{idx + 1}</td>
+                        <td className="px-6 py-4 capitalize font-medium text-xs text-purple-700">{resItem.category}</td>
+                        <td className="px-6 py-4 max-w-sm truncate text-gray-700" title={resItem.question_text}>{resItem.question_text}</td>
+                        <td className="px-6 py-4">
+                          <span className={`px-2.5 py-0.5 rounded-full text-xs font-semibold ${
+                            resItem.is_correct 
+                              ? 'bg-green-50 text-green-700 border border-green-200' 
+                              : isSkipped
+                              ? 'bg-yellow-50 text-yellow-750 border border-yellow-200'
+                              : 'bg-red-50 text-red-700 border border-red-200'
+                          }`}>
+                            {resItem.is_correct ? 'Correct' : isSkipped ? 'Skipped' : 'Incorrect'}
+                          </span>
+                        </td>
+                        <td className="px-6 py-4 text-center text-gray-700">{resItem.time_taken_seconds}s</td>
+                        <td className="px-4 py-4 text-center text-gray-400 font-semibold text-xs whitespace-nowrap">
+                          {isExpanded ? '▲ Close' : '▼ View'}
+                        </td>
+                      </tr>
+                      {isExpanded && (
+                        <tr>
+                          <td colSpan={6} className="bg-gray-50/50 dark:bg-gray-800/40 p-5 border-b border-gray-150 dark:border-gray-700">
+                            <div className="space-y-4 text-sm text-gray-800 dark:text-gray-200">
+                              <div>
+                                <h4 className="font-bold text-xs uppercase tracking-wider text-gray-400 mb-1">Question</h4>
+                                <div className="font-medium markdown-container text-gray-800">
+                                  <ReactMarkdown>{resItem.question_text}</ReactMarkdown>
+                                </div>
+                              </div>
+                              <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                                <div className="space-y-1">
+                                  <h4 className="font-bold text-xs uppercase tracking-wider text-gray-400">Your Answer</h4>
+                                  <div className="p-3 bg-white dark:bg-gray-900 border dark:border-gray-700 rounded-lg font-mono text-xs overflow-x-auto whitespace-pre-wrap">
+                                    {isSkipped ? <span className="italic text-gray-400">Skipped / Unanswered</span> : resItem.user_answer}
+                                  </div>
+                                </div>
+                                <div className="space-y-1">
+                                  <h4 className="font-bold text-xs uppercase tracking-wider text-gray-400">Correct Answer</h4>
+                                  <div className="p-3 bg-white dark:bg-gray-900 border dark:border-gray-700 rounded-lg font-mono text-xs overflow-x-auto whitespace-pre-wrap">
+                                    {resItem.correct_answer}
+                                  </div>
+                                </div>
+                              </div>
+                              <div>
+                                <h4 className="font-bold text-xs uppercase tracking-wider text-gray-400 mb-1">Explanation</h4>
+                                <p className="leading-relaxed bg-purple-50/10 dark:bg-purple-900/10 p-3 rounded-lg border border-purple-100 dark:border-purple-900/30 whitespace-pre-wrap">{resItem.explanation || 'No explanation available.'}</p>
+                              </div>
+                            </div>
+                          </td>
+                        </tr>
+                      )}
+                    </React.Fragment>
+                  );
+                })}
               </tbody>
             </table>
           </div>

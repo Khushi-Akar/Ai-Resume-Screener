@@ -40,6 +40,12 @@ class SkillAnalysis(BaseModel):
     missing_skills: List[str]
 
 
+class ResumeMistake(BaseModel):
+    quote: str
+    category: str
+    explanation: str
+
+
 class ScoreResponse(BaseModel):
     session_id: int
     fit_score: float
@@ -50,7 +56,7 @@ class ScoreResponse(BaseModel):
     recommendations: List[str]
     improved_skills: Optional[List[str]] = []
     down_skills: Optional[List[str]] = []
-    mistakes: Optional[List[str]] = []
+    mistakes: Optional[List[ResumeMistake]] = []
     created_at: datetime
 
 
@@ -107,3 +113,21 @@ class InterviewSummaryResponse(BaseModel):
     improvements: List[str]
     missing_skills: List[str]
     questions: List[QuestionReview]
+
+
+# =========================
+# Quiz Schemas
+# =========================
+
+class QuizSubmitRequest(BaseModel):
+    question_id: int
+    answer: str
+    time_taken: int
+    language: Optional[str] = None
+
+
+class QuizSubmitAnswerRequest(BaseModel):
+    question_id: int
+    user_answer: str
+    time_taken_seconds: int
+    language: Optional[str] = None

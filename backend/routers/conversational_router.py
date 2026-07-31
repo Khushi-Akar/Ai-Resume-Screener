@@ -15,6 +15,7 @@ from sqlalchemy import Column, Integer, Text, String, DateTime, ForeignKey, Floa
 from pydantic import BaseModel
 from datetime import datetime
 import json
+import asyncio
 
 from models.database import get_db, ResumeSession, Base, engine
 from routers.auth import get_current_user
@@ -24,6 +25,7 @@ from services.conversational_interview import (
     evaluate_full_interview,
     FALLBACK_EVALUATION,
 )
+from services.llm_service import handle_llm_exception
 
 router = APIRouter(prefix="/api/conversation", tags=["conversation"])
 
@@ -110,45 +112,56 @@ async def start_conversation(
     AI generates the first question based on resume + JD.
     Clears any previous conversation for this session.
     """
-    session = get_session_or_404(session_id, db)
-    if session.user_id != current_user.id:
-        raise HTTPException(
-            status_code=403,
-            detail="Forbidden: You do not own this session"
+    try:
+        session = get_session_or_404(session_id, db)
+        if session.user_id != current_user.id:
+            raise HTTPException(
+                status_code=403,
+                detail="Forbidden: You do not own this session"
+            )
+
+        # Clear previous conversation
+        db.query(ConversationTurn).filter(
+            ConversationTurn.session_id == session_id
+        ).delete()
+        db.commit()
+
+        try:
+            result = await asyncio.to_thread(
+                start_interview, session.resume_text, session.job_description
+            )
+        except Exception as e:
+            handle_llm_exception(e)
+
+        # Save interviewer turn
+        turn = ConversationTurn(
+            session_id = session_id,
+            role       = "interviewer",
+            content    = result.get("question", ""),
+            topic      = result.get("topic", "intro"),
+            category   = result.get("category", "technical"),
+            difficulty = result.get("difficulty", "easy"),
+            action     = result.get("action", "PIVOT"),
         )
+        db.add(turn)
+        db.commit()
 
-    # Clear previous conversation
-    db.query(ConversationTurn).filter(
-        ConversationTurn.session_id == session_id
-    ).delete()
-    db.commit()
-
-    # Get first question from AI
-    result = start_interview(session.resume_text, session.job_description)
-
-    # Save interviewer turn
-    turn = ConversationTurn(
-        session_id = session_id,
-        role       = "interviewer",
-        content    = result.get("question", ""),
-        topic      = result.get("topic", "intro"),
-        category   = result.get("category", "technical"),
-        difficulty = result.get("difficulty", "easy"),
-        action     = result.get("action", "PIVOT"),
-    )
-    db.add(turn)
-    db.commit()
-
-    return {
-        "action":          result.get("action", "PIVOT"),
-        "question":        result.get("question", ""),
-        "topic":           result.get("topic", "intro"),
-        "category":        result.get("category", "technical"),
-        "difficulty":      result.get("difficulty", "easy"),
-        "question_number": 1,
-        "is_last":         False,
-        "closing_message": "",
-    }
+        return {
+            "action":          result.get("action", "PIVOT"),
+            "question":        result.get("question", ""),
+            "topic":           result.get("topic", "intro"),
+            "category":        result.get("category", "technical"),
+            "difficulty":      result.get("difficulty", "easy"),
+            "question_number": 1,
+            "is_last":         False,
+            "closing_message": "",
+        }
+    except Exception as e:
+        import traceback
+        traceback.print_exc()
+        if isinstance(e, HTTPException):
+            raise e
+        raise HTTPException(status_code=500, detail=str(e))
 
 
 @router.post("/respond/{session_id}")
@@ -162,76 +175,86 @@ async def submit_response(
     Submit candidate's answer → AI evaluates it in context and
     returns the next question (or closes the interview).
     """
-    session  = get_session_or_404(session_id, db)
-    if session.user_id != current_user.id:
-        raise HTTPException(
-            status_code=403,
-            detail="Forbidden: You do not own this session"
-        )
-    history  = get_history(session_id, db)
-    q_count  = count_questions(session_id, db)
+    try:
+        session  = get_session_or_404(session_id, db)
+        if session.user_id != current_user.id:
+            raise HTTPException(
+                status_code=403,
+                detail="Forbidden: You do not own this session"
+            )
+        history  = get_history(session_id, db)
+        q_count  = count_questions(session_id, db)
 
-    if not history:
-        raise HTTPException(
-            status_code=400,
-            detail="No conversation started. Call /start first."
-        )
+        if not history:
+            raise HTTPException(
+                status_code=400,
+                detail="No conversation started. Call /start first."
+            )
 
-    # Save candidate's answer
-    candidate_turn = ConversationTurn(
-        session_id = session_id,
-        role       = "candidate",
-        content    = body.answer,
-    )
-    db.add(candidate_turn)
-    db.commit()
-
-    MAX_QUESTIONS = 9
-
-    # Get AI's next move
-    result = get_next_question(
-        conversation_history = history,
-        candidate_answer     = body.answer,
-        resume_text          = session.resume_text,
-        job_description      = session.job_description,
-        question_number      = q_count + 1,
-        max_questions        = MAX_QUESTIONS,
-    )
-
-    action   = result.get("action", "PIVOT")
-    is_close = action == "CLOSE" or q_count >= MAX_QUESTIONS
-
-    if not is_close:
-        # Save AI's next question
-        interviewer_turn = ConversationTurn(
+        # Save candidate's answer
+        candidate_turn = ConversationTurn(
             session_id = session_id,
-            role       = "interviewer",
-            content    = result.get("question", ""),
-            topic      = result.get("topic", ""),
-            category   = result.get("category", "technical"),
-            difficulty = result.get("difficulty", "medium"),
-            action     = action,
+            role       = "candidate",
+            content    = body.answer,
         )
-        db.add(interviewer_turn)
+        db.add(candidate_turn)
         db.commit()
 
-    return {
-        "action":          action,
-        "question":        result.get("question", ""),
-        "topic":           result.get("topic", ""),
-        "category":        result.get("category", "technical"),
-        "difficulty":      result.get("difficulty", "medium"),
-        "question_number": q_count + 1,
-        "is_last":         is_close,
-        "closing_message": result.get("closing_message", ""),
-        # Action badge for UI
-        "action_label": {
-            "FOLLOW_UP": "Following up on your answer...",
-            "PROBE":     "Interesting — tell me more...",
-            "PIVOT":     "Moving to next topic",
-            "CLOSE":     "Interview complete",
-        }.get(action, ""),
-    }
+        MAX_QUESTIONS = 9
+
+        try:
+            result = await asyncio.to_thread(
+                get_next_question,
+                conversation_history = history,
+                candidate_answer     = body.answer,
+                resume_text          = session.resume_text,
+                job_description      = session.job_description,
+                question_number      = q_count + 1,
+                max_questions        = MAX_QUESTIONS,
+            )
+        except Exception as e:
+            handle_llm_exception(e)
+
+        action   = result.get("action", "PIVOT")
+        is_close = action == "CLOSE" or q_count >= MAX_QUESTIONS
+
+        if not is_close:
+            # Save AI's next question
+            interviewer_turn = ConversationTurn(
+                session_id = session_id,
+                role       = "interviewer",
+                content    = result.get("question", ""),
+                topic      = result.get("topic", ""),
+                category   = result.get("category", "technical"),
+                difficulty = result.get("difficulty", "medium"),
+                action     = action,
+            )
+            db.add(interviewer_turn)
+            db.commit()
+
+        return {
+            "action":          action,
+            "question":        result.get("question", ""),
+            "topic":           result.get("topic", ""),
+            "category":        result.get("category", "technical"),
+            "difficulty":      result.get("difficulty", "medium"),
+            "question_number": q_count + 1,
+            "is_last":         is_close,
+            "closing_message": result.get("closing_message", ""),
+            # Action badge for UI
+            "action_label": {
+                "FOLLOW_UP": "Following up on your answer...",
+                "PROBE":     "Interesting — tell me more...",
+                "PIVOT":     "Moving to next topic",
+                "CLOSE":     "Interview complete",
+            }.get(action, ""),
+        }
+    except Exception as e:
+        import traceback
+        traceback.print_exc()
+        if isinstance(e, HTTPException):
+            raise e
+        raise HTTPException(status_code=500, detail=str(e))
 
 
 @router.get("/history/{session_id}")
@@ -241,14 +264,21 @@ async def get_conversation_history(
     current_user = Depends(get_current_user)
 ):
     """Return the full conversation transcript"""
-    session = get_session_or_404(session_id, db)
-    if session.user_id != current_user.id:
-        raise HTTPException(
-            status_code=403,
-            detail="Forbidden: You do not own this session"
-        )
-    history = get_history(session_id, db)
-    return {"session_id": session_id, "turns": history, "total": len(history)}
+    try:
+        session = get_session_or_404(session_id, db)
+        if session.user_id != current_user.id:
+            raise HTTPException(
+                status_code=403,
+                detail="Forbidden: You do not own this session"
+            )
+        history = get_history(session_id, db)
+        return {"session_id": session_id, "turns": history, "total": len(history)}
+    except Exception as e:
+        import traceback
+        traceback.print_exc()
+        if isinstance(e, HTTPException):
+            raise e
+        raise HTTPException(status_code=500, detail=str(e))
 
 
 @router.post("/evaluate/{session_id}")
@@ -261,25 +291,32 @@ async def evaluate_interview(
     Generate a comprehensive evaluation of the FULL conversation.
     Call this after the interview closes.
     """
-    session = get_session_or_404(session_id, db)
-    if session.user_id != current_user.id:
-        raise HTTPException(
-            status_code=403,
-            detail="Forbidden: You do not own this session"
-        )
-    history = get_history(session_id, db)
-
-    if len(history) < 2:
-        raise HTTPException(status_code=400, detail="Not enough conversation to evaluate")
-
     try:
-        evaluation = evaluate_full_interview(
-            conversation_history = history,
-            resume_text          = session.resume_text,
-            job_description      = session.job_description,
-        )
-    except Exception as e:
-        print(f"Evaluation failed: {e}")
-        evaluation = FALLBACK_EVALUATION
+        session = get_session_or_404(session_id, db)
+        if session.user_id != current_user.id:
+            raise HTTPException(
+                status_code=403,
+                detail="Forbidden: You do not own this session"
+            )
+        history = get_history(session_id, db)
 
-    return {"session_id": session_id, "evaluation": evaluation}
+        if len(history) < 2:
+            raise HTTPException(status_code=400, detail="Not enough conversation to evaluate")
+
+        try:
+            evaluation = await asyncio.to_thread(
+                evaluate_full_interview,
+                conversation_history = history,
+                resume_text          = session.resume_text,
+                job_description      = session.job_description,
+            )
+        except Exception as e:
+            handle_llm_exception(e)
+
+        return {"session_id": session_id, "evaluation": evaluation}
+    except Exception as e:
+        import traceback
+        traceback.print_exc()
+        if isinstance(e, HTTPException):
+            raise e
+        raise HTTPException(status_code=500, detail=str(e))

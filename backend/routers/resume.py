@@ -21,7 +21,8 @@ from services.pdf_parser import (
 from services.llm_service import (
     score_resume,
     generate_interview_questions,
-    rewrite_resume_for_ats
+    rewrite_resume_for_ats,
+    handle_llm_exception
 )
 
 from services.resume_pdf_generator import generate_ats_pdf
@@ -73,6 +74,15 @@ def upload_and_score(
     # Extract text
     resume_text = extract_text_from_pdf(file_bytes)
 
+    print("\n[DIAGNOSTIC] Received job_title:", repr(job_title))
+    print("[DIAGNOSTIC] Received job_description:", repr(job_description))
+    print(f"[DIAGNOSTIC] Extracted resume text length: {len(resume_text)}")
+    try:
+        print("[DIAGNOSTIC] Extracted resume text prefix (first 500 chars):\n", resume_text[:500].encode('ascii', errors='replace').decode('ascii'))
+    except Exception as le:
+        print(f"[DIAGNOSTIC] Could not print prefix due to encoding: {le}")
+    print("[DIAGNOSTIC] --------------------------------------------------\n")
+
     if len(resume_text.strip()) < 100:
         raise HTTPException(
             status_code=400,
@@ -88,10 +98,7 @@ def upload_and_score(
         )
 
     except Exception as e:
-        raise HTTPException(
-            status_code=500,
-            detail=f"Resume scoring failed: {str(e)}"
-        )
+        handle_llm_exception(e)
 
     # Calculate skill changes compared to the previous user session
     previous_session = db.query(ResumeSession).filter(
@@ -448,7 +455,10 @@ def get_resume_percentile(
     keywords = ["python", "react", "frontend", "backend", "ml", "machine learning", "data scientist", "data engineer", "devops", "java", "golang"]
     matched_keywords = [kw for kw in keywords if kw in target_jd or kw in target_title]
 
-    query = db.query(ResumeSession.fit_score).filter(ResumeSession.id != session_id)
+    query = db.query(ResumeSession.fit_score).filter(
+        ResumeSession.id != session_id,
+        ResumeSession.fit_score.isnot(None)
+    )
     is_filtered = False
 
     from sqlalchemy import or_
@@ -535,10 +545,7 @@ def download_fixed_resume(
             recommendations=recommendations
         )
     except Exception as e:
-        raise HTTPException(
-            status_code=500,
-            detail=f"Resume rewrite failed: {str(e)}"
-        )
+        handle_llm_exception(e)
 
     try:
         pdf_bytes = generate_ats_pdf(rewritten)
@@ -548,8 +555,13 @@ def download_fixed_resume(
             detail=f"PDF generation failed: {str(e)}"
         )
 
-    filename_safe_name = (rewritten.get("full_name") or "Resume").strip().replace(" ", "_")
-    filename = f"{filename_safe_name}_ATS_Optimized.pdf"
+    import re
+    full_name = (rewritten.get("full_name") or "Resume").strip()
+    safe_name = full_name.replace(" ", "_")
+    safe_name = re.sub(r'[\\/*?:"<>|]', '', safe_name)
+    if not safe_name:
+        safe_name = "Candidate"
+    filename = f"{safe_name}_Resume_Fixed.pdf"
 
     return StreamingResponse(
         io.BytesIO(pdf_bytes),
