@@ -1,0 +1,119 @@
+warning: in the working copy of 'frontend/src/App.jsx', LF will be replaced by CRLF the next time Git touches it
+warning: in the working copy of 'frontend/src/components/JobTitleSelect.jsx', LF will be replaced by CRLF the next time Git touches it
+warning: in the working copy of 'frontend/src/pages/Dashboard.jsx', LF will be replaced by CRLF the next time Git touches it
+warning: in the working copy of 'frontend/src/pages/Upload.jsx', LF will be replaced by CRLF the next time Git touches it
+warning: in the working copy of 'frontend/src/pages/UploadPage.css', LF will be replaced by CRLF the next time Git touches it
+[1mdiff --git a/frontend/src/App.jsx b/frontend/src/App.jsx[m
+[1mindex e49c940..413965b 100644[m
+[1m--- a/frontend/src/App.jsx[m
+[1m+++ b/frontend/src/App.jsx[m
+[36m@@ -1,8 +1,11 @@[m
+[31m-import { BrowserRouter, Routes, Route } from 'react-router-dom';[m
+[32m+[m[32mimport { BrowserRouter, Routes, Route, useNavigate } from 'react-router-dom';[m
+ import { Sun, Moon } from 'lucide-react';[m
+ import { useTheme } from './hooks/useTheme';[m
+ import Upload from './pages/Upload';[m
+[32m+[m[32mimport ToolsMenu from './components/ToolsMenu';[m
+[32m+[m[32mimport TailorPage from './pages/TailorPage';[m
+ import Dashboard from './pages/Dashboard';[m
+[32m+[m[32mimport Home from './pages/Home';[m
+ import ConversationalInterview from './pages/Interview';[m
+ import InterviewReview from './pages/InterviewReview';[m
+ import Login from './pages/Login';[m
+[36m@@ -13,6 +16,25 @@[m [mimport Leaderboard from './pages/Leaderboard';[m
+ import ResumeHistory from './pages/ResumeHistory';[m
+ import AdminDashboard from './pages/AdminDashboard';[m
+ import Settings from './pages/Settings';[m
+[32m+[m[32mimport { DraftProvider, useDraft } from './context/DraftContext';[m
+[32m+[m[32mimport { setClientRedirectHandler } from './api/client';[m
+[32m+[m[32mimport { useEffect } from 'react';[m
+[32m+[m
+[32m+[m[32mfunction ClientRedirectSync() {[m
+[32m+[m[32m  const navigate = useNavigate();[m
+[32m+[m[32m  const { setDraftSourcePath } = useDraft();[m
+[32m+[m
+[32m+[m[32m  useEffect(() => {[m
+[32m+[m[32m    setClientRedirectHandler(navigate, (path) => {[m
+[32m+[m[32m      setDraftSourcePath(path);[m
+[32m+[m[32m    });[m
+[32m+[m[32m    return () => {[m
+[32m+[m[32m      setClientRedirectHandler(null, null);[m
+[32m+[m[32m    };[m
+[32m+[m[32m  }, [navigate, setDraftSourcePath]);[m
+[32m+[m
+[32m+[m[32m  return null;[m
+[32m+[m[32m}[m
+ [m
+ function App() {[m
+   const { theme, toggleTheme } = useTheme();[m
+[36m@@ -36,76 +58,81 @@[m [mfunction App() {[m
+   }[m
+ [m
+   return ([m
+[31m-    <BrowserRouter>[m
+[31m-      <div className="min-h-screen bg-gray-50 dark:bg-gray-900 transition-colors duration-200">[m
+[31m-        {/* Navigation */}[m
+[31m-        <nav className="bg-white dark:bg-gray-800 border-b border-gray-200 dark:border-gray-700 px-6 py-4">[m
+[31m-          <div className="max-w-5xl mx-auto flex flex-wrap items-center gap-6 justify-between">[m
+[31m-            <div className="flex items-center gap-8">[m
+[31m-              <h1 className="text-xl font-bold text-blue-600 dark:text-blue-400">ResumeAI</h1>[m
+[31m-              <a href="/" className="text-sm text-gray-600 dark:text-gray-300 hover:text-blue-600 dark:hover:text-blue-400 focus:outline-none focus:ring-2 focus:ring-blue-500 rounded px-1">Upload</a>[m
+[31m-              {token && ([m
+[31m-                <>[m
+[31m-                  <a href={latestSessionId ? `/quiz/${latestSessionId}` : '/quiz'} className="text-sm text-gray-600 dark:text-gray-300 hover:text-blue-600 dark:hover:text-blue-400 focus:outline-none focus:ring-2 focus:ring-blue-500 rounded px-1">Quiz</a>[m
+[31m-                  <a href="/leaderboard" className="text-sm text-gray-600 dark:text-gray-300 hover:text-blue-600 dark:hover:text-blue-400 focus:outline-none focus:ring-2 focus:ring-blue-500 rounded px-1">Leaderboard</a>[m
+[31m-                  {isAdmin && <a href="/admin" className="text-sm text-red-600 dark:text-red-400 font-semibold hover:text-red-700 dark:hover:text-red-300 focus:outline-none focus:ring-2 focus:ring-red-500 rounded px-1">Admin</a>}[m
+[31m-                </>[m
+[31m-              )}[m
+[31m-            </div>[m
+[31m-            <div className="flex items-center gap-4">[m
+[31m-              <button[m
+[31m-                onClick={toggleTheme}[m
+[31m-                className="p-2 rounded-lg text-gray-500 hover:bg-gray-100 dark:text-gray-400 dark:hover:bg-gray-700 transition focus:outline-none focus:ring-2 focus:ring-blue-500"[m
+[31m-                aria-label={theme === 'dark' ? 'Switch to light mode' : 'Switch to dark mode'}[m
+[31m-              >[m
+[31m-                {theme === 'dark' ? ([m
+[31m-                  <Sun className="w-5 h-5 text-yellow-500" />[m
+[31m-                ) : ([m
+[31m-                  <Moon className="w-5 h-5 text-gray-600" />[m
+[32m+[m[32m    <DraftProvider>[m
+[32m+[m[32m      <BrowserRouter>[m
+[32m+[m[32m        <ClientRedirectSync />[m
+[32m+[m[32m        <div className="min-h-screen bg-gray-50 dark:bg-gray-900 transition-colors duration-200">[m
+[32m+[m[32m          {/* Navigation */}[m
+[32m+[m[32m          <nav className="bg-white dark:bg-gray-800 border-b border-gray-200 dark:border-gray-700 px-6 py-4">[m
+[32m+[m[32m            <div className="max-w-5xl mx-auto flex flex-wrap items-center gap-6 justify-between">[m
+[32m+[m[32m              <div className="flex items-center gap-8">[m
+[32m+[m[32m                <h1 className="text-xl font-bold text-blue-600 dark:text-blue-400">ResumeAI</h1>[m
+[32m+[m[32m                <ToolsMenu />[m
+[32m+[m[32m                {token && ([m
+[32m+[m[32m                  <>[m
+[32m+[m[32m                    <a href={latestSessionId ? `/quiz/${latestSessionId}` : '/quiz'} className="text-sm text-gray-600 dark:text-gray-300 hover:text-blue-600 dark:hover:text-blue-400 focus:outline-none focus:ring-2 focus:ring-blue-500 rounded px-1">Quiz</a>[m
+[32m+[m[32m                    <a href="/leaderboard" className="text-sm text-gray-600 dark:text-gray-300 hover:text-blue-600 dark:hover:text-blue-400 focus:outline-none focus:ring-2 focus:ring-blue-500 rounded px-1">Leaderboard</a>[m
+[32m+[m[32m                    {isAdmin && <a href="/admin" className="text-sm text-red-600 dark:text-red-400 font-semibold hover:text-red-700 dark:hover:text-red-300 focus:outline-none focus:ring-2 focus:ring-red-500 rounded px-1">Admin</a>}[m
+[32m+[m[32m                  </>[m
+                 )}[m
+[31m-              </button>[m
+[32m+[m[32m              </div>[m
+[32m+[m[32m              <div className="flex items-center gap-4">[m
+[32m+[m[32m                <button[m
+[32m+[m[32m                  onClick={toggleTheme}[m
+[32m+[m[32m                  className="p-2 rounded-lg text-gray-500 hover:bg-gray-100 dark:text-gray-400 dark:hover:bg-gray-700 transition focus:outline-none focus:ring-2 focus:ring-blue-500"[m
+[32m+[m[32m                  aria-label={theme === 'dark' ? 'Switch to light mode' : 'Switch to dark mode'}[m
+[32m+[m[32m                >[m
+[32m+[m[32m                  {theme === 'dark' ? ([m
+[32m+[m[32m                    <Sun className="w-5 h-5 text-yellow-500" />[m
+[32m+[m[32m                  ) : ([m
+[32m+[m[32m                    <Moon className="w-5 h-5 text-gray-600" />[m
+[32m+[m[32m                  )}[m
+[32m+[m[32m                </button>[m
+ [m
+[31m-              {token ? ([m
+[31m-                <>[m
+[31m-                  <a href="/settings" className="text-sm text-gray-600 dark:text-gray-300 hover:text-blue-600 dark:hover:text-blue-400 focus:outline-none focus:ring-2 focus:ring-blue-500 rounded px-1">Settings</a>[m
+[31m-                  <button[m
+[31m-                    onClick={() => {[m
+[31m-                      localStorage.removeItem('authToken');[m
+[31m-                      window.location.href = '/login';[m
+[31m-                    }}[m
+[31m-                    classNa

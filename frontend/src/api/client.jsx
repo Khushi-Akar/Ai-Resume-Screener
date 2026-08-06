@@ -14,6 +14,14 @@ client.interceptors.request.use((config) => {
   }
   return config;
 });
+let navigateCallback = null;
+let saveDraftCallback = null;
+
+export const setClientRedirectHandler = (navigate, saveDraft) => {
+  navigateCallback = navigate;
+  saveDraftCallback = saveDraft;
+};
+
 client.interceptors.response.use(
   (response) => response,
   (error) => {
@@ -22,7 +30,14 @@ client.interceptors.response.use(
 
     if (status === 401 && !url.includes('/api/auth/login') && !url.includes('/api/auth/register')) {
       localStorage.removeItem('authToken');
-      window.location.href = '/login';
+      if (saveDraftCallback) {
+        saveDraftCallback(window.location.pathname);
+      }
+      if (navigateCallback) {
+        navigateCallback('/login');
+      } else {
+        window.location.href = '/login';
+      }
     }
 
     return Promise.reject(error);
@@ -54,7 +69,7 @@ export const registerUser = async (email, password) => {
 // ====================
 
 // jobTitle is required; jobDescription is optional (pass '' or undefined if not provided)
-export const uploadAndScore = async (resumeFile, jobTitle, jobDescription = '') => {
+export const uploadAndScore = async (resumeFile, jobTitle, jobDescription = '', generateQuestions = true) => {
   const formData = new FormData();
 
   formData.append('resume', resumeFile);
@@ -62,13 +77,32 @@ export const uploadAndScore = async (resumeFile, jobTitle, jobDescription = '') 
   formData.append('job_description', jobDescription || '');
 
   const response = await client.post(
-    '/api/resume/upload-and-score',
-    formData,
-    {
-      headers: {
-        'Content-Type': 'multipart/form-data',
-      },
-    }
+    `/api/resume/upload-and-score?generate_questions=${generateQuestions}`,
+    formData
+  );
+
+  return response.data;
+};
+
+export const uploadAndAtsCheck = async (resumeFile, sessionId = 0) => {
+  const formData = new FormData();
+  formData.append('resume', resumeFile);
+
+  const response = await client.post(
+    `/api/resume/session/${sessionId}/ats-check`,
+    formData
+  );
+
+  return response.data;
+};
+
+export const uploadForTailoring = async (resumeFile) => {
+  const formData = new FormData();
+  formData.append('resume', resumeFile);
+
+  const response = await client.post(
+    '/api/resume/session/0/ats-check',
+    formData
   );
 
   return response.data;
@@ -272,6 +306,31 @@ export const respondToConversation = async (sessionId, answer) => {
 export const evaluateConversation = async (sessionId) => {
   const response = await client.post(`/api/conversation/evaluate/${sessionId}`);
   return response.data;
+};
+export const tailorForJD = async (sessionId, jobDescription, jobTitle = null) => {
+  const response = await client.post(`/api/resume/session/${sessionId}/tailor-for-jd`, {
+    job_description: jobDescription,
+    job_title: jobTitle,
+  }, {
+    timeout: 65000,
+  });
+  return response.data;
+};
+
+export const downloadTailoredResume = async (tailoredId) => {
+  const response = await client.get(`/api/resume/tailored/${tailoredId}/download`, {
+    responseType: "blob",
+  });
+  const url = window.URL.createObjectURL(new Blob([response.data]));
+  const link = document.createElement("a");
+  link.href = url;
+  const disposition = response.headers["content-disposition"];
+  const match = disposition && disposition.match(/filename="(.+)"/);
+  link.setAttribute("download", match ? match[1] : "Tailored_Resume.pdf");
+  document.body.appendChild(link);
+  link.click();
+  link.remove();
+  window.URL.revokeObjectURL(url);
 };
 
 export default client;

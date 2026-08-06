@@ -316,15 +316,15 @@ export default function JobTitleSelect({ value, onChange, required = true, error
                     setExpandedDomain((prev) => (prev === item.domain ? null : item.domain));
                     setHighlight(i);
                   }}
-                  className={`flex items-center justify-between px-4 py-2.5 cursor-pointer font-semibold text-gray-800 dark:text-gray-200 bg-gray-50 dark:bg-gray-750/50 border-b border-gray-100 dark:border-gray-700 hover:bg-gray-100 dark:hover:bg-gray-700 select-none ${
-                    i === highlight ? "ring-2 ring-blue-300 dark:ring-blue-500 bg-gray-100 dark:bg-gray-700" : ""
+                  className={`flex items-center justify-between px-4 py-2.5 cursor-pointer font-bold text-slate-800 dark:text-slate-200 bg-slate-50 dark:bg-slate-800/80 border-b border-gray-200 dark:border-gray-700 hover:bg-slate-100 dark:hover:bg-slate-700 select-none ${
+                    i === highlight ? "ring-2 ring-blue-300 dark:ring-blue-500 bg-slate-100 dark:bg-slate-700" : ""
                   }`}
                 >
                   <span>{item.domain}</span>
                   {isExpanded ? (
-                    <ChevronUp className="w-4 h-4 text-gray-500 dark:text-gray-400" />
+                    <ChevronUp className="w-4 h-4 text-slate-700 dark:text-slate-300" />
                   ) : (
-                    <ChevronDown className="w-4 h-4 text-gray-500 dark:text-gray-400" />
+                    <ChevronDown className="w-4 h-4 text-slate-700 dark:text-slate-300" />
                   )}
                 </li>
               );
