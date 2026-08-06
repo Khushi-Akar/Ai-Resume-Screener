@@ -1,8 +1,11 @@
-from fastapi import APIRouter, UploadFile, File, Form, Depends, HTTPException
+from fastapi import APIRouter, UploadFile, File, Form, Depends, HTTPException, Query
 from fastapi.responses import StreamingResponse
 from sqlalchemy.orm import Session
 import json
 import io
+from models.database import TailoredResume 
+from services.llm_service import tailor_resume_for_jd  
+from models.schemas import TailorForJDRequest, TailorForJDResponse 
 
 from routers.auth import get_current_user
 from models.database import (
@@ -11,7 +14,7 @@ from models.database import (
     InterviewQuestion
 )
 
-from models.schemas import ScoreResponse, SessionHistoryItem
+from models.schemas import ScoreResponse, SessionHistoryItem, ATSCheckResponse
 
 from services.pdf_parser import (
     extract_text_from_pdf,
@@ -22,7 +25,8 @@ from services.llm_service import (
     score_resume,
     generate_interview_questions,
     rewrite_resume_for_ats,
-    handle_llm_exception
+    handle_llm_exception,
+    check_ats_parseability
 )
 
 from services.resume_pdf_generator import generate_ats_pdf
@@ -41,6 +45,7 @@ def upload_and_score(
     resume: UploadFile = File(...),
     job_title: str = Form(...),
     job_description: str = Form(""),
+    generate_questions: bool = Query(True),
     db: Session = Depends(get_db),
     current_user=Depends(get_current_user)
 ):
@@ -62,7 +67,9 @@ def upload_and_score(
         )
 
     # Read uploaded file
+    resume.file.seek(0)
     file_bytes = resume.file.read()
+    print(f"[DEBUG] upload_and_score: len(file_bytes) = {len(file_bytes) if file_bytes is not None else 'None'}")
 
     # Validate PDF
     if not validate_pdf(file_bytes):
@@ -133,7 +140,8 @@ def upload_and_score(
         mistakes=json.dumps(score_data.get("mistakes", [])),
         recommendations=json.dumps(score_data.get("recommendations", [])),
         parent_session_id=parent_id,
-        version=version_num
+        version=version_num,
+        jd_used=score_data.get("jd_used", True)
     )
 
     db.add(session)
@@ -141,49 +149,50 @@ def upload_and_score(
     db.refresh(session)
 
     # Generate interview questions
-    try:
-        questions_data = generate_interview_questions(
-            resume_text,
-            job_title,
-            job_description,
-            num_questions=1
-        )
+    if generate_questions:
+        try:
+            questions_data = generate_interview_questions(
+                resume_text,
+                job_title,
+                job_description,
+                num_questions=1
+            )
 
-        print("\n===== GENERATED QUESTIONS =====")
-        print(questions_data)
-        print("===============================\n")
+            print("\n===== GENERATED QUESTIONS =====")
+            print(questions_data)
+            print("===============================\n")
 
-        if isinstance(questions_data, list):
+            if isinstance(questions_data, list):
 
-            for q in questions_data:
+                for q in questions_data:
 
-                question_text = str(
-                    q.get("question_text", "")
-                ).strip()
+                    question_text = str(
+                        q.get("question_text", "")
+                    ).strip()
 
-                if not question_text:
-                    print("Skipping empty question:", q)
-                    continue
+                    if not question_text:
+                        print("Skipping empty question:", q)
+                        continue
 
-                question = InterviewQuestion(
-                    session_id=session.id,
-                    question_text=question_text,
-                    category=q.get(
-                        "category",
-                        "technical"
-                    ),
-                    difficulty=q.get(
-                        "difficulty",
-                        "easy"
+                    question = InterviewQuestion(
+                        session_id=session.id,
+                        question_text=question_text,
+                        category=q.get(
+                            "category",
+                            "technical"
+                        ),
+                        difficulty=q.get(
+                            "difficulty",
+                            "easy"
+                        )
                     )
-                )
 
-                db.add(question)
+                    db.add(question)
 
-            db.commit()
+                db.commit()
 
-    except Exception as e:
-        print("Question generation error:", e)
+        except Exception as e:
+            print("Question generation error:", e)
 
     # Return response
     return ScoreResponse(
@@ -197,6 +206,83 @@ def upload_and_score(
         improved_skills=improved_skills,
         down_skills=down_skills,
         mistakes=score_data.get("mistakes", []),
+        created_at=session.created_at,
+        jd_used=session.jd_used
+    )
+
+
+@router.post(
+    "/session/{session_id}/ats-check",
+    response_model=ATSCheckResponse
+)
+def run_ats_check(
+    session_id: int,
+    resume: UploadFile = File(...),
+    db: Session = Depends(get_db),
+    current_user=Depends(get_current_user)
+):
+    """
+    Accepts resume PDF only (no job title, no JD).
+    Runs rule-based parseability check.
+    Saves results to the database.
+    """
+    file_bytes = resume.file.read()
+
+    if not validate_pdf(file_bytes):
+        raise HTTPException(
+            status_code=400,
+            detail="Invalid PDF file"
+        )
+
+    resume_text = extract_text_from_pdf(file_bytes)
+    results = check_ats_parseability(file_bytes)
+
+    if session_id == 0:
+        session = ResumeSession(
+            user_id=current_user.id,
+            resume_text=resume_text,
+            is_ats_check=True,
+            is_parseable=results["is_parseable"],
+            sections_detected=json.dumps(results["sections_detected"]),
+            contact_info_found=results["contact_info_found"],
+            layout_issues=json.dumps(results["layout_issues"]),
+            overall_pass=results["overall_pass"],
+            suggestions=json.dumps(results["suggestions"]),
+            version=1
+        )
+        db.add(session)
+    else:
+        session = db.query(ResumeSession).filter(
+            ResumeSession.id == session_id,
+            ResumeSession.user_id == current_user.id
+        ).first()
+
+        if not session:
+            raise HTTPException(
+                status_code=404,
+                detail="Session not found"
+            )
+
+        session.resume_text = resume_text
+        session.is_ats_check = True
+        session.is_parseable = results["is_parseable"]
+        session.sections_detected = json.dumps(results["sections_detected"])
+        session.contact_info_found = results["contact_info_found"]
+        session.layout_issues = json.dumps(results["layout_issues"])
+        session.overall_pass = results["overall_pass"]
+        session.suggestions = json.dumps(results["suggestions"])
+
+    db.commit()
+    db.refresh(session)
+
+    return ATSCheckResponse(
+        session_id=session.id,
+        is_parseable=session.is_parseable,
+        sections_detected=results["sections_detected"],
+        contact_info_found=session.contact_info_found,
+        layout_issues=results["layout_issues"],
+        overall_pass=session.overall_pass,
+        suggestions=results["suggestions"],
         created_at=session.created_at
     )
 
@@ -252,7 +338,8 @@ def get_session(
         "improved_skills": improved_skills,
         "down_skills": down_skills,
         "mistakes": json.loads(session.mistakes or '[]'),
-        "recommendations": json.loads(session.recommendations or '[]')
+        "recommendations": json.loads(session.recommendations or '[]'),
+        "jd_used": getattr(session, "jd_used", True)
     }
 
 
@@ -569,5 +656,88 @@ def download_fixed_resume(
         headers={
             "Content-Disposition": f'attachment; filename="{filename}"'
         }
+    )
+
+
+@router.post("/session/{session_id}/tailor-for-jd", response_model=TailorForJDResponse)
+def tailor_for_jd(
+    session_id: int,
+    payload: TailorForJDRequest,
+    db: Session = Depends(get_db),
+    current_user=Depends(get_current_user)
+):
+    session = db.query(ResumeSession).filter(ResumeSession.id == session_id).first()
+    if not session:
+        raise HTTPException(status_code=404, detail="Session not found")
+    if session.user_id != current_user.id:
+        raise HTTPException(status_code=403, detail="Forbidden: You can only tailor your own resume")
+
+    jd = (payload.job_description or "").strip()
+
+    job_title = (payload.job_title or session.job_title or "").strip()
+
+    try:
+        tailored = tailor_resume_for_jd(
+            resume_text=session.resume_text,
+            job_title=job_title,
+            job_description=jd,
+        )
+    except Exception as e:
+        handle_llm_exception(e)
+
+    record = TailoredResume(
+        session_id=session.id,
+        job_title=job_title,
+        job_description=jd,
+        resume_data=json.dumps(tailored),
+        matched_keywords=json.dumps(tailored.get("matched_keywords", [])),
+        missing_keywords=json.dumps(tailored.get("missing_keywords", [])),
+        tailoring_note=tailored.get("tailoring_note", ""),
+        jd_used=tailored.get("jd_used", True)
+    )
+    db.add(record)
+    db.commit()
+    db.refresh(record)
+
+    return TailorForJDResponse(
+        tailored_id=record.id,
+        full_name=tailored.get("full_name", ""),
+        matched_keywords=tailored.get("matched_keywords", []),
+        missing_keywords=tailored.get("missing_keywords", []),
+        tailoring_note=tailored.get("tailoring_note", ""),
+        created_at=record.created_at,
+        jd_used=record.jd_used
+    )
+
+
+@router.get("/tailored/{tailored_id}/download")
+def download_tailored_resume(
+    tailored_id: int,
+    db: Session = Depends(get_db),
+    current_user=Depends(get_current_user)
+):
+    record = db.query(TailoredResume).filter(TailoredResume.id == tailored_id).first()
+    if not record:
+        raise HTTPException(status_code=404, detail="Tailored resume not found")
+
+    session = db.query(ResumeSession).filter(ResumeSession.id == record.session_id).first()
+    if not session or session.user_id != current_user.id:
+        raise HTTPException(status_code=403, detail="Forbidden")
+
+    resume_data = json.loads(record.resume_data)
+    try:
+        pdf_bytes = generate_ats_pdf(resume_data)
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=f"PDF generation failed: {str(e)}")
+
+    import re
+    full_name = (resume_data.get("full_name") or "Resume").strip()
+    safe_name = re.sub(r'[\\/*?:"<>|]', '', full_name.replace(" ", "_")) or "Candidate"
+    filename = f"{safe_name}_Tailored_Resume.pdf"
+
+    return StreamingResponse(
+        io.BytesIO(pdf_bytes),
+        media_type="application/pdf",
+        headers={"Content-Disposition": f'attachment; filename="{filename}"'}
     )
 

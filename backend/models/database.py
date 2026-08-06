@@ -85,6 +85,15 @@ class ResumeSession(Base):
     recommendations = Column(Text, nullable=True)
     job_title = Column(String, nullable=False, default="")
 
+    is_ats_check = Column(Boolean, default=False, nullable=True)
+    is_parseable = Column(Boolean, nullable=True)
+    sections_detected = Column(Text, nullable=True)
+    contact_info_found = Column(Boolean, nullable=True)
+    layout_issues = Column(Text, nullable=True)
+    overall_pass = Column(Boolean, nullable=True)
+    suggestions = Column(Text, nullable=True)
+    jd_used = Column(Boolean, default=True, nullable=True)
+
     created_at = Column(
         DateTime,
         default=datetime.utcnow
@@ -131,7 +140,22 @@ class InterviewQuestion(Base):
         "ResumeSession",
         back_populates="questions"
     )
+class TailoredResume(Base):
+    """Stores JD-specific tailored resume versions, separate from the general fixed-resume flow"""
+    __tablename__ = "tailored_resumes"
 
+    id = Column(Integer, primary_key=True, index=True)
+    session_id = Column(Integer, ForeignKey("resume_sessions.id"))
+    job_title = Column(String, nullable=True)
+    job_description = Column(Text)
+    resume_data = Column(Text)          # JSON blob: the tailored resume structure
+    matched_keywords = Column(Text)     # JSON list
+    missing_keywords = Column(Text)     # JSON list
+    tailoring_note = Column(Text)
+    created_at = Column(DateTime, default=datetime.utcnow)
+    jd_used = Column(Boolean, default=True, nullable=True)
+
+    session = relationship("ResumeSession")
 
 def get_db():
     db = SessionLocal()

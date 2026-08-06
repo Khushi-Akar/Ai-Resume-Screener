@@ -3,6 +3,7 @@ import os
 import time
 import logging
 import openai
+import asyncio
 from fastapi import HTTPException
 
 from dotenv import load_dotenv
@@ -19,6 +20,9 @@ client = OpenAI(
     base_url="https://openrouter.ai/api/v1",
     api_key=API_KEY,
 )
+
+from concurrent.futures import ThreadPoolExecutor, TimeoutError as FuturesTimeoutError
+_executor = ThreadPoolExecutor(max_workers=8)
 
 # Working OpenRouter model
 MODEL = "openrouter/free"
@@ -37,7 +41,8 @@ def _call_openrouter_api(
     timeout: float = 25.0,
     max_tokens: int = None,
     response_format: dict = None,
-    model: str = None
+    model: str = None,
+    hard_timeout: float = 45.0
 ):
     import os
     measure_llm = os.getenv("MEASURE_LLM") == "true"
@@ -59,13 +64,19 @@ def _call_openrouter_api(
                 extra_args["max_tokens"] = max_tokens
             if response_format is not None:
                 extra_args["response_format"] = response_format
-            response = client.chat.completions.create(
-                model=model or MODEL,
-                messages=messages,
-                temperature=temperature,
-                timeout=timeout,
-                **extra_args
-            )
+            def _execute_api_call():
+                return client.chat.completions.create(
+                    model=model or MODEL,
+                    messages=messages,
+                    temperature=temperature,
+                    timeout=timeout,
+                    **extra_args
+                )
+            future = _executor.submit(_execute_api_call)
+            try:
+                response = future.result(timeout=hard_timeout)
+            except FuturesTimeoutError as e:
+                raise TimeoutError("OpenRouter request timed out") from e
             
             if measure_llm:
                 elapsed = time.time() - start_time
@@ -160,9 +171,21 @@ def _call_openrouter_api(
                     
             logger.error(f"OpenRouter APIStatusError (HTTP {se.status_code}): {se.response.text if se.response else se}")
             raise
+        except (asyncio.TimeoutError, TimeoutError, FuturesTimeoutError) as te:
+            if attempt < max_retries - 1:
+                logger.warning(f"OpenRouter hard timeout reached. Retrying request (attempt {attempt + 1})... Error: {te}")
+                continue
+            else:
+                logger.error(f"OpenRouter hard timeout reached after {max_retries} attempts: {te}")
+                raise HTTPException(
+                    status_code=504,
+                    detail="The AI service took too long to respond. Please try again."
+                )
 
 def handle_llm_exception(e: Exception):
     logger.error(f"LLM API failure: {e}", exc_info=True)
+    if isinstance(e, HTTPException):
+        raise e
     
     is_rate_limit = False
     if isinstance(e, openai.RateLimitError) or isinstance(e, DailyQuotaExceededError):
@@ -205,6 +228,10 @@ def _clean_json_response(text: str):
         raise ValueError("LLM returned empty response, likely rate-limited")
     text = text.strip()
     
+    # Strip <thought>...</thought> tags if present (e.g. from DeepSeek R1 models)
+    import re
+    text = re.sub(r"<thought>.*?</thought>", "", text, flags=re.DOTALL).strip()
+    
     # Sanity check for JSON/Markdown code block starting characters
     stripped_text = text.strip()
     if not (stripped_text.startswith('[') or stripped_text.startswith('{') or stripped_text.startswith('`')):
@@ -245,6 +272,58 @@ def _clean_json_response(text: str):
     return json.loads(cleaned)
 
 
+def is_valid_job_description(text: str) -> bool:
+    """
+    Does a fast, rule-based sanity check on the job description to reject
+    gibberish, invalid, or keyboard-mash inputs without using an LLM.
+    """
+    if not text:
+        return False
+    
+    stripped = text.strip()
+    if len(stripped) < 40:
+        return False
+    
+    # Reject if the text has no spaces at all beyond a short length (single long token)
+    if ' ' not in stripped and len(stripped) > 25:
+        return False
+
+    # Check ratio of vowels and spaces to total characters
+    vowels = set("aeiouAEIOU")
+    num_vowels = sum(1 for char in stripped if char in vowels)
+    num_spaces = sum(1 for char in stripped if char.isspace())
+    total_len = len(stripped)
+
+    ratio = (num_vowels + num_spaces) / total_len
+    if ratio < 0.20:
+        return False
+
+    # Check for maximum word length (to catch long mashed strings with occasional spaces)
+    words = stripped.split()
+    if words:
+        max_word_len = max(len(w) for w in words)
+        if max_word_len > 35:
+            return False
+
+    # Check common English words to distinguish technical jargon from pure gibberish mashing
+    import re
+    common_words = {
+        "the", "and", "for", "with", "you", "our", "team", "work", "role", 
+        "job", "skills", "experience", "looking", "candidate", "position", 
+        "develop", "engineer", "manage", "require", "qualification", "responsibilit", 
+        "maintaining", "build", "design", "professional", "successful", "career",
+        "knowledge", "ability", "degree", "education", "years", "full-time", "part-time"
+    }
+    
+    text_words = [re.sub(r'[^a-zA-Z]', '', w).lower() for w in words]
+    has_common_word = any(w in common_words for w in text_words if w)
+    
+    if len(text_words) > 10 and not has_common_word:
+        return False
+
+    return True
+
+
 def _job_context_block(job_title: str, job_description: str) -> str:
     """
     Builds the "what role is this for" block used in prompts.
@@ -276,6 +355,15 @@ before scoring."""
 # =====================================================
 # Resume Scoring
 def score_resume(resume_text: str, job_title: str, job_description: str = "") -> dict:
+    original_jd = (job_description or "").strip()
+    jd_used = True
+
+    if original_jd:
+        if not is_valid_job_description(original_jd):
+            logger.info("Job description was rejected as invalid/gibberish. Falling back to title-only scoring.")
+            print("[INFO] Job description was rejected as invalid/gibberish. Falling back to title-only scoring.")
+            job_description = ""
+            jd_used = False
 
     job_context = _job_context_block(job_title, job_description)
 
@@ -348,83 +436,92 @@ RESUME:
 """
 
     try:
-        print("\n[DIAGNOSTIC] LLM Prompt content:\n", prompt.encode('ascii', errors='replace').decode('ascii'))
-    except Exception as pe:
-        print(f"[DIAGNOSTIC] Could not print prompt content: {pe}")
-    print("[DIAGNOSTIC] --------------------------------------------------\n")
-    
-    response = _call_openrouter_api(
-        messages=[
-            {
-                "role": "user",
-                "content": prompt
-            }
-        ],
-        temperature=0.2,
-        timeout=25.0,
-    )
+        try:
+            print("\n[DIAGNOSTIC] LLM Prompt content:\n", prompt.encode('ascii', errors='replace').decode('ascii'))
+        except Exception as pe:
+            print(f"[DIAGNOSTIC] Could not print prompt content: {pe}")
+        print("[DIAGNOSTIC] --------------------------------------------------\n")
+        
+        response = _call_openrouter_api(
+            messages=[
+                {
+                    "role": "user",
+                    "content": prompt
+                }
+            ],
+            temperature=0.2,
+            timeout=25.0,
+        )
 
-    content = response.choices[0].message.content
+        content = response.choices[0].message.content
 
-    print("\n===== RESUME SCORE RAW =====")
-    try:
-        print(content.encode('ascii', errors='replace').decode('ascii'))
-    except Exception as ce:
-        print("Could not print raw content:", ce)
-    print("============================\n")
+        print("\n===== RESUME SCORE RAW =====")
+        try:
+            print(content.encode('ascii', errors='replace').decode('ascii'))
+        except Exception as ce:
+            print("Could not print raw content:", ce)
+        print("============================\n")
 
-    try:
         result = _clean_json_response(content)
-    except Exception as json_err:
-        logger.error(f"Failed to parse LLM JSON response: {content}. Error: {json_err}")
-        raise ValueError("Malformed AI response format") from json_err
 
-    result.setdefault("fit_score", 0)
-    result.setdefault("matched_skills", [])
-    result.setdefault("missing_skills", [])
-    result.setdefault("summary", "")
-    result.setdefault("recommendations", [])
-    result.setdefault("mistakes", [])
+        result.setdefault("fit_score", 0)
+        result.setdefault("matched_skills", [])
+        result.setdefault("missing_skills", [])
+        result.setdefault("summary", "")
+        result.setdefault("recommendations", [])
+        result.setdefault("mistakes", [])
 
-    # Sanity check for fabricated mistakes (grounding validation)
-    cleaned_mistakes = []
-    for mistake in result.get("mistakes", []):
-        if isinstance(mistake, str):
-            # Gracefully convert old or hallucinated string values to structured dict format
-            mistake = {
-                "quote": mistake,
-                "category": "General",
-                "explanation": "Please review this snippet from your resume."
-            }
-        
-        if not isinstance(mistake, dict):
-            continue
-
-        quote = mistake.get("quote", "")
-        category = mistake.get("category", "")
-        explanation = mistake.get("explanation", "")
-
-        if not isinstance(quote, str):
-            quote = str(quote)
-
-        # Check if the quote is actually in the resume text
-        if quote:
-            clean_quoted = quote.strip()
-            # If the LLM wrapped the quote in extra quotes, strip them
-            if (clean_quoted.startswith('"') and clean_quoted.endswith('"')) or (clean_quoted.startswith("'") and clean_quoted.endswith("'")):
-                clean_quoted = clean_quoted[1:-1].strip()
+        # Sanity check for fabricated mistakes (grounding validation)
+        cleaned_mistakes = []
+        for mistake in result.get("mistakes", []):
+            if isinstance(mistake, str):
+                # Gracefully convert old or hallucinated string values to structured dict format
+                mistake = {
+                    "quote": mistake,
+                    "category": "General",
+                    "explanation": "Please review this snippet from your resume."
+                }
             
-            if len(clean_quoted) > 1:
-                if clean_quoted.lower() not in resume_text.lower():
-                    print(f"[WARNING] Dropping fabricated mistake: {repr(mistake)} (quoted text '{clean_quoted}' not found in resume)")
-                    logger.warning(f"Dropping fabricated mistake: {repr(mistake)} (quoted text '{clean_quoted}' not found in resume)")
-                    continue
-        
-        cleaned_mistakes.append(mistake)
+            if not isinstance(mistake, dict):
+                continue
 
-    result["mistakes"] = cleaned_mistakes
+            quote = mistake.get("quote", "")
+            category = mistake.get("category", "")
+            explanation = mistake.get("explanation", "")
 
-    return result
+            if not isinstance(quote, str):
+                quote = str(quote)
+
+            # Check if the quote is actually in the resume text
+            if quote:
+                clean_quoted = quote.strip()
+                # If the LLM wrapped the quote in extra quotes, strip them
+                if (clean_quoted.startswith('"') and clean_quoted.endswith('"')) or (clean_quoted.startswith("'") and clean_quoted.endswith("'")):
+                    clean_quoted = clean_quoted[1:-1].strip()
+                
+                if len(clean_quoted) > 1:
+                    if clean_quoted.lower() not in resume_text.lower():
+                        print(f"[WARNING] Dropping fabricated mistake: {repr(mistake)} (quoted text '{clean_quoted}' not found in resume)")
+                        logger.warning(f"Dropping fabricated mistake: {repr(mistake)} (quoted text '{clean_quoted}' not found in resume)")
+                        continue
+            
+            cleaned_mistakes.append(mistake)
+
+        result["mistakes"] = cleaned_mistakes
+        result["jd_used"] = jd_used
+        return result
+
+    except Exception as e:
+        if original_jd:
+            logger.warning(f"First LLM attempt failed with JD. Retrying without JD (title-only). Error: {e}")
+            print(f"[WARNING] First LLM attempt failed with JD. Retrying without JD (title-only). Error: {e}")
+            retry_result = score_resume(resume_text, job_title, job_description="")
+            retry_result["jd_used"] = False
+            return retry_result
+        else:
+            logger.error(f"Failed to parse or execute LLM JSON response: {e}")
+            raise
+
 
 
 # =====================================================
@@ -882,3 +979,294 @@ ORIGINAL RESUME TEXT:
     except Exception as e:
         print("RESUME REWRITE ERROR:", e)
         raise
+
+
+def tailor_resume_for_jd(resume_text: str, job_title: str, job_description: str) -> dict:
+    """
+    Rewrites the resume to align with a SPECIFIC job description — reordering
+    and emphasizing real, existing experience/skills that match the posting,
+    without fabricating anything. Distinct from rewrite_resume_for_ats(), which
+    fixes previously flagged mistakes rather than targeting a specific JD.
+    """
+    job_title = (job_title or "").strip()
+    original_jd = (job_description or "").strip()
+    jd_used = True
+
+    if original_jd:
+        if not is_valid_job_description(original_jd):
+            logger.info("Job description was rejected as invalid/gibberish in tailoring. Falling back to title-only.")
+            print("[INFO] Job description was rejected as invalid/gibberish in tailoring. Falling back to title-only.")
+            job_description = ""
+            jd_used = False
+
+    prompt = f"""
+You are an expert resume writer helping a candidate tailor their existing resume
+to a SPECIFIC job posting, without inventing anything new.
+
+TARGET ROLE: "{job_title or 'Not specified'}"
+
+JOB DESCRIPTION:
+{job_description[:2500]}
+
+YOUR TASK:
+1. Identify which real skills, tools, and experiences already in the candidate's
+   resume genuinely match requirements in this job description.
+2. Reorder and rephrase (not fabricate) the summary, skills, and bullet points
+   so the most JD-relevant, truthful material appears first and is framed in
+   language that mirrors the posting's terminology, ONLY where that terminology
+   truthfully describes what the candidate already did.
+3. Identify skills/requirements the JD asks for that are NOT evidenced anywhere
+   in the resume — list these separately, do not add them to the resume itself.
+
+HARD RULES — DO NOT VIOLATE:
+- NEVER invent work experience, job titles, companies, employment dates, degrees,
+  certifications, or skills not already present in the original resume text.
+- You MAY reorder, rephrase, and re-emphasize real content to mirror the JD's
+  language and priorities.
+- You MAY reorganize sections, fix grammar/formatting, and improve clarity.
+- Use plain, single-column, ATS-safe structure only: no tables, no columns,
+  no graphics, no icons, no text boxes.
+- Return ONLY valid JSON. No markdown. No explanations outside the JSON.
+
+Return exactly this schema:
+{{
+  "full_name": "Jane Doe",
+  "contact_line": "jane.doe@email.com | +1 555 123 4567 | linkedin.com/in/janedoe | City, State",
+  "section_order": ["summary", "skills", "experience", "projects", "education", "certifications"],
+  "summary": "2-3 sentence summary tailored specifically to this job description, using only real experience.",
+  "skills": ["Skill most relevant to this JD first", "..."],
+  "experience": [
+    {{
+      "title": "Software Engineer",
+      "company": "Acme Corp",
+      "dates": "Jun 2022 - Present",
+      "bullets": ["Bullet rephrased to mirror JD language where truthful", "..."]
+    }}
+  ],
+  "education": [
+    {{ "degree": "B.Tech in Computer Science", "institution": "XYZ University", "dates": "2019 - 2023" }}
+  ],
+  "projects": [
+    {{ "name": "Project Name", "bullets": ["Outcome-focused bullet"] }}
+  ],
+  "certifications": ["Certification name, if any were in the original resume"],
+  "matched_keywords": ["Keyword/skill from the JD that the candidate genuinely has"],
+  "missing_keywords": ["Keyword/skill the JD wants but the resume doesn't evidence"],
+  "tailoring_note": "One sentence describing what was emphasized or reordered for this specific posting."
+}}
+
+If a section (projects, certifications) has no content, return it as an empty list.
+
+ORIGINAL RESUME TEXT:
+{resume_text}
+"""
+    try:
+        response = _call_openrouter_api(
+            messages=[{"role": "user", "content": prompt}],
+            temperature=0.2,
+            timeout=30.0,
+            hard_timeout=35.0
+        )
+        content = response.choices[0].message.content
+        result = _clean_json_response(content)
+        result.setdefault("full_name", "")
+        result.setdefault("contact_line", "")
+        result.setdefault("summary", "")
+        result.setdefault("skills", [])
+        result.setdefault("experience", [])
+        result.setdefault("education", [])
+        result.setdefault("projects", [])
+        result.setdefault("certifications", [])
+        result.setdefault("matched_keywords", [])
+        result.setdefault("missing_keywords", [])
+        result.setdefault("tailoring_note", "")
+
+        valid_keys = {"summary", "education", "skills", "experience", "projects", "certifications"}
+        order = result.get("section_order")
+        if not isinstance(order, list) or not all(k in valid_keys for k in order):
+            order = ["summary", "skills", "experience", "projects", "education", "certifications"]
+        result["section_order"] = order
+        result["jd_used"] = jd_used
+        return result
+    except Exception as e:
+        if original_jd:
+            logger.warning(f"First LLM attempt for tailoring failed with JD. Retrying without JD (title-only). Error: {e}")
+            print(f"[WARNING] First LLM attempt for tailoring failed with JD. Retrying without JD (title-only). Error: {e}")
+            retry_result = tailor_resume_for_jd(resume_text, job_title, job_description="")
+            retry_result["jd_used"] = False
+            return retry_result
+        else:
+            print("TAILOR FOR JD ERROR:", e)
+            raise
+
+
+
+def check_ats_parseability(file_bytes: bytes) -> dict:
+    """
+    Performs rule-based parser checks on the resume PDF:
+    - Text-extractable check: checks length/content.
+    - Layout check: detects multi-column/table layouts.
+    - Font/encoding check: flags mojibake/encoding issues (soft warning only).
+    - Section headers: Experience, Education, Skills, Contact.
+    - Contact info: email and phone extraction.
+    - Bullet/structure sanity check: checks for list items, text density.
+    """
+    import fitz
+    import re
+
+    is_parseable = True
+    overall_pass = True
+    layout_issues = []
+    suggestions = []
+    sections_detected = []
+    contact_info_found = False
+
+    try:
+        with fitz.open(stream=file_bytes, filetype="pdf") as doc:
+            # 1. Text extraction and extractability check
+            has_text = False
+            full_text_list = []
+            for page in doc:
+                text = page.get_text("text")
+                if text.strip():
+                    has_text = True
+                full_text_list.append(text)
+            
+            resume_text = "\n".join(full_text_list)
+            
+            if not has_text or len(resume_text.strip()) < 100:
+                is_parseable = False
+                overall_pass = False
+                layout_issues.append("PDF appears to be a scanned image or has non-extractable text.")
+                suggestions.append("Ensure your PDF is exported directly from a word processor (e.g. Word, Google Docs) and is not a scanned image/photo.")
+                return {
+                    "is_parseable": False,
+                    "sections_detected": [],
+                    "contact_info_found": False,
+                    "layout_issues": layout_issues,
+                    "overall_pass": False,
+                    "suggestions": suggestions
+                }
+
+            # 2. Layout check: detect multi-column or table layouts
+            multi_column = False
+            for page in doc:
+                blocks = page.get_text("blocks")
+                # Filter text blocks (block type 0 is text)
+                text_blocks = [b for b in blocks if b[6] == 0]
+                # Sort by y0 (top coordinate)
+                text_blocks.sort(key=lambda b: b[1])
+                
+                for i in range(len(text_blocks)):
+                    for j in range(i + 1, len(text_blocks)):
+                        b1 = text_blocks[i]
+                        b2 = text_blocks[j]
+                        # Check vertical overlap
+                        y_overlap = not (b1[3] < b2[1] or b2[3] < b1[1])
+                        if y_overlap:
+                            # Horizontal separation: check if b1 is to the left of b2 or vice-versa with a gap
+                            h_separated = (b1[2] + 40 < b2[0]) or (b2[2] + 40 < b1[0])
+                            if h_separated and len(b1[4].strip()) > 15 and len(b2[4].strip()) > 15:
+                                multi_column = True
+                                break
+                    if multi_column:
+                        break
+                if multi_column:
+                    break
+
+            if multi_column:
+                layout_issues.append("Multi-column layout or complex table structure detected.")
+                suggestions.append("Use a simple single-column layout. ATS parsers read from left to right across the page and can get confused by side-by-side columns of text.")
+
+            # 3. Font/encoding check (soft warning only)
+            encoding_issue = False
+            replacement_count = resume_text.count("\ufffd")
+            if replacement_count >= 3:
+                encoding_issue = True
+            
+            mojibake_pattern = re.search(r"â€|Ã¢|Ã©|Ã¯|ï¿½", resume_text)
+            if mojibake_pattern:
+                encoding_issue = True
+
+            if encoding_issue:
+                suggestions.append("Suggestion: Check for potential character corruption or font encoding issues (e.g. U+FFFD / replacement characters). Make sure to export your PDF using standard fonts like Arial or Calibri.")
+
+    except Exception as e:
+        print(f"Error in check_ats_parseability PyMuPDF: {e}")
+        is_parseable = False
+        overall_pass = False
+        layout_issues.append("Could not parse PDF file structure.")
+        suggestions.append("Check that your PDF file is not corrupt and is readable by standard PDF viewers.")
+        return {
+            "is_parseable": False,
+            "sections_detected": [],
+            "contact_info_found": False,
+            "layout_issues": layout_issues,
+            "overall_pass": False,
+            "suggestions": suggestions
+        }
+
+    # Clean text for regex checks
+    cleaned_text = re.sub(r"\n{3,}", "\n\n", resume_text)
+    cleaned_text = re.sub(r" {2,}", " ", cleaned_text)
+    text_lower = cleaned_text.lower()
+
+    # 4. Section headers check
+    if re.search(r"\b(experience|work\s+history|employment\s+history|professional\s+experience|career\s+history|work\s+experience)\b", text_lower):
+        sections_detected.append("Experience")
+    if re.search(r"\b(education|academic\s+background|academics|degrees|qualifications|academic\s+history)\b", text_lower):
+        sections_detected.append("Education")
+    if re.search(r"\b(skills|expertise|competencies|technical\s+skills|core\s+competencies|technologies)\b", text_lower):
+        sections_detected.append("Skills")
+    if re.search(r"\b(contact|personal\s+info|links|socials|phone|email|linkedin|address)\b", text_lower):
+        sections_detected.append("Contact")
+
+    missing_sections = [s for s in ["Experience", "Education", "Skills", "Contact"] if s not in sections_detected]
+    if missing_sections:
+        layout_issues.append(f"Missing or unrecognized standard sections: {', '.join(missing_sections)}.")
+        suggestions.append(f"Add clear, standard headings for {', '.join(missing_sections)}. Using standard headings like 'Experience', 'Education', 'Skills', and 'Contact' helps ATS index your content accurately.")
+
+    # 5. Contact info check
+    email_pattern = r"[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}"
+    phone_pattern = r"\b(?:\+?\d{1,3}[-.\s]?)?\(?\d{3}\)?[-.\s]?\d{3}[-.\s]?\d{4}\b"
+    has_email = bool(re.search(email_pattern, cleaned_text))
+    has_phone = bool(re.search(phone_pattern, cleaned_text))
+    contact_info_found = has_email or has_phone
+
+    if not contact_info_found:
+        layout_issues.append("No contact details (email or phone number) detected.")
+        suggestions.append("Ensure your email address and phone number are clearly visible at the top of your resume so employers can contact you.")
+
+    # 6. Bullet/structure sanity check
+    bullet_chars = ["•", "●", "▪", "◦", "■", "*", "•", "–"]
+    has_bullets = any(bc in cleaned_text for bc in bullet_chars)
+    lines = cleaned_text.split("\n")
+    lines_with_bullets = [l for l in lines if l.strip().startswith(("-", "*", "•", "●", "▪", "◦", "■"))]
+
+    if not has_bullets and len(lines_with_bullets) < 3:
+        layout_issues.append("Lack of standard bullet points for lists.")
+        suggestions.append("Format your roles, achievements, and responsibilities as bulleted lists using standard bullet symbols (e.g. • or -) rather than paragraph text.")
+
+    paragraphs = cleaned_text.split("\n\n")
+    dense_paragraphs = False
+    for p in paragraphs:
+        if len(p.strip()) > 800 and not any(bc in p for bc in bullet_chars):
+            dense_paragraphs = True
+            break
+    if dense_paragraphs:
+        layout_issues.append("Excessively dense paragraphs of text detected.")
+        suggestions.append("Break down long paragraphs (over 800 characters) into concise bullet points to make them easier to parse.")
+
+    if layout_issues:
+        overall_pass = False
+
+    return {
+        "is_parseable": is_parseable,
+        "sections_detected": sections_detected,
+        "contact_info_found": contact_info_found,
+        "layout_issues": layout_issues,
+        "overall_pass": overall_pass,
+        "suggestions": suggestions
+    }
+
+

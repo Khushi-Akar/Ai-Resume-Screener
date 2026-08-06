@@ -40,10 +40,13 @@ def validate_pdf(file_bytes: bytes) -> bool:
     Check if uploaded file is a valid PDF.
     """
 
+    print(f"[DEBUG] validate_pdf: len(file_bytes) = {len(file_bytes) if file_bytes is not None else 'None'}, type = {type(file_bytes)}")
     try:
         with fitz.open(stream=file_bytes, filetype="pdf") as doc:
             return len(doc) > 0
 
     except Exception as e:
-        print(f"PDF validation error: {e}")
+        import traceback
+        print(f"PDF validation error: {type(e).__name__}: {e}")
+        traceback.print_exc()
         return False

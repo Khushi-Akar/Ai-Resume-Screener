@@ -58,6 +58,7 @@ class ScoreResponse(BaseModel):
     down_skills: Optional[List[str]] = []
     mistakes: Optional[List[ResumeMistake]] = []
     created_at: datetime
+    jd_used: bool = True
 
 
 class SessionHistoryItem(BaseModel):
@@ -130,4 +131,29 @@ class QuizSubmitAnswerRequest(BaseModel):
     question_id: int
     user_answer: str
     time_taken_seconds: int
-    language: Optional[str] = None
+    language: Optional[str] = None
+    
+class TailorForJDRequest(BaseModel):
+    job_description: str
+    job_title: Optional[str] = None
+
+class TailorForJDResponse(BaseModel):
+    tailored_id: int
+    full_name: str
+    matched_keywords: List[str]
+    missing_keywords: List[str]
+    tailoring_note: str
+    created_at: datetime
+    jd_used: bool = True
+
+
+class ATSCheckResponse(BaseModel):
+    session_id: int
+    is_parseable: bool
+    sections_detected: List[str]
+    contact_info_found: bool
+    layout_issues: List[str]
+    overall_pass: bool
+    suggestions: List[str]
+    created_at: datetime
+
