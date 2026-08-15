@@ -1,6 +1,6 @@
 import asyncio
 import openai
-from typing import Optional
+from typing import Optional, List
 from services.llm_service import client, MODEL, _call_openrouter_api, DailyQuotaExceededError, _clean_json_response
 import json
 import time
@@ -88,8 +88,15 @@ def _is_low_quality_question(q: dict) -> bool:
     if re.search(r'\.\.\.\s*(\n|```|$)', text) or text.rstrip().endswith('...'):
         return True
 
+    # For MCQ questions, the correct answer is a single letter (A, B, C, D)
+    is_mcq = q.get("question_type") == "mcq" or q.get("category") == "reasoning" or q.get("topic") in ["DSA", "OOP", "DBMS", "OS", "CN", "Aptitude", "System Design"]
+    is_mcq_letter = answer.strip().upper() in ["A", "B", "C", "D"]
+
     prose_only = re.sub(r'```.*?```', '', text, flags=re.DOTALL).strip()
-    if len(prose_only) < 60:
+    
+    # MCQ questions can have shorter question statements than coding questions
+    min_len = 15 if (is_mcq or is_mcq_letter) else 60
+    if len(prose_only) < min_len:
         return True
 
     placeholder_patterns = [
@@ -100,7 +107,8 @@ def _is_low_quality_question(q: dict) -> bool:
     if any(re.search(p, text, re.IGNORECASE) for p in placeholder_patterns):
         return True
 
-    if len(answer.strip()) < 5:
+    # Only enforce minimum answer length for coding/text questions (not MCQs)
+    if not is_mcq and not is_mcq_letter and len(answer.strip()) < 5:
         return True
 
     return False
@@ -847,6 +855,591 @@ Return JSON in this format:
     if category:
         questions = [q for q in questions if q.get('category') == category]
     return questions[:count], detected_role
+
+# =========================
+# Subject-Based MCQ Fallbacks
+# =========================
+
+dsa_mcq_fallbacks = [
+    {
+        "question_text": "What is the worst-case time complexity of searching for an element in a balanced Binary Search Tree?",
+        "category": "dsa", "difficulty": "easy", "question_type": "mcq",
+        "options": ["A) O(1)", "B) O(log N)", "C) O(N)", "D) O(N log N)"],
+        "correct_answer": "B", "explanation": "In a balanced BST, search space is halved at each step, yielding logarithmic complexity.",
+        "time_limit": 60, "topic": "DSA"
+    },
+    {
+        "question_text": "Which data structure is typically used to implement Breadth-First Search (BFS) on a graph?",
+        "category": "dsa", "difficulty": "easy", "question_type": "mcq",
+        "options": ["A) Stack", "B) Queue", "C) Heap", "D) Tree"],
+        "correct_answer": "B", "explanation": "BFS explores nodes level-by-level, which requires a FIFO queue structure.",
+        "time_limit": 60, "topic": "DSA"
+    },
+    {
+        "question_text": "What is the average time complexity of Quick Sort?",
+        "category": "dsa", "difficulty": "medium", "question_type": "mcq",
+        "options": ["A) O(N)", "B) O(N log N)", "C) O(N^2)", "D) O(log N)"],
+        "correct_answer": "B", "explanation": "Quick Sort has an average-case time complexity of O(N log N).",
+        "time_limit": 60, "topic": "DSA"
+    },
+    {
+        "question_text": "Which of the following data structures has a First-In-First-Out (FIFO) access order?",
+        "category": "dsa", "difficulty": "easy", "question_type": "mcq",
+        "options": ["A) Stack", "B) Array", "C) Queue", "D) Binary Tree"],
+        "correct_answer": "C", "explanation": "A queue processes elements in the order they were added (FIFO).",
+        "time_limit": 60, "topic": "DSA"
+    },
+    {
+        "question_text": "Which technique resolves collisions in a Hash Table by storing all conflicting elements in a linked list at the same index?",
+        "category": "dsa", "difficulty": "medium", "question_type": "mcq",
+        "options": ["A) Linear Probing", "B) Quadratic Probing", "C) Chaining", "D) Double Hashing"],
+        "correct_answer": "C", "explanation": "Chaining resolves collisions by creating a linked list at each index of the bucket array.",
+        "time_limit": 60, "topic": "DSA"
+    }
+]
+
+oop_mcq_fallbacks = [
+    {
+        "question_text": "Which object-oriented programming concept refers to grouping data and the methods that operate on that data into a single unit?",
+        "category": "technical", "difficulty": "easy", "question_type": "mcq",
+        "options": ["A) Inheritance", "B) Encapsulation", "C) Polymorphism", "D) Abstraction"],
+        "correct_answer": "B", "explanation": "Encapsulation groups data and functions together and controls access via visibility modifiers.",
+        "time_limit": 60, "topic": "OOP"
+    },
+    {
+        "question_text": "What OOP principle is demonstrated when a subclass provides a specific implementation of a method that is already defined in its superclass?",
+        "category": "technical", "difficulty": "medium", "question_type": "mcq",
+        "options": ["A) Method Overloading", "B) Method Overriding", "C) Encapsulation", "D) Abstraction"],
+        "correct_answer": "B", "explanation": "Method overriding allows a subclass to define a specific version of a superclass method.",
+        "time_limit": 60, "topic": "OOP"
+    },
+    {
+        "question_text": "Which OOP concept allows us to write a class template that cannot be instantiated on its own but must be inherited by other classes?",
+        "category": "technical", "difficulty": "medium", "question_type": "mcq",
+        "options": ["A) Interface", "B) Abstract Class", "C) Concrete Class", "D) Static Class"],
+        "correct_answer": "B", "explanation": "An abstract class serves as a blueprint and cannot be instantiated directly.",
+        "time_limit": 60, "topic": "OOP"
+    },
+    {
+        "question_text": "What OOP principle focuses on hiding complex implementation details and showing only the essential features of an object?",
+        "category": "technical", "difficulty": "easy", "question_type": "mcq",
+        "options": ["A) Encapsulation", "B) Inheritance", "C) Polymorphism", "D) Abstraction"],
+        "correct_answer": "D", "explanation": "Abstraction hides background details and only exposes essential interfaces.",
+        "time_limit": 60, "topic": "OOP"
+    },
+    {
+        "question_text": "Which concept allows a single function name or operator to exhibit different behaviors depending on the context or arguments passed?",
+        "category": "technical", "difficulty": "easy", "question_type": "mcq",
+        "options": ["A) Inheritance", "B) Abstraction", "C) Polymorphism", "D) Encapsulation"],
+        "correct_answer": "C", "explanation": "Polymorphism translates to 'many forms' and allows unified interfaces to work with different types.",
+        "time_limit": 60, "topic": "OOP"
+    }
+]
+
+dbms_mcq_fallbacks = [
+    {
+        "question_text": "In a database management system, what does the 'C' stand for in the ACID properties?",
+        "category": "technical", "difficulty": "easy", "question_type": "mcq",
+        "options": ["A) Concurrency", "B) Consistency", "C) Commitment", "D) Complexity"],
+        "correct_answer": "B", "explanation": "Consistency ensures that a database transaction transforms it from one valid state to another.",
+        "time_limit": 60, "topic": "DBMS"
+    },
+    {
+        "question_text": "Which key uniquely identifies a record in a database table and cannot contain Null values?",
+        "category": "technical", "difficulty": "easy", "question_type": "mcq",
+        "options": ["A) Foreign Key", "B) Primary Key", "C) Candidate Key", "D) Alternate Key"],
+        "correct_answer": "B", "explanation": "A primary key enforces uniqueness and must not contain null values.",
+        "time_limit": 60, "topic": "DBMS"
+    },
+    {
+        "question_text": "Which database normalization form focuses on eliminating transitive functional dependencies?",
+        "category": "technical", "difficulty": "hard", "question_type": "mcq",
+        "options": ["A) First Normal Form (1NF)", "B) Second Normal Form (2NF)", "C) Third Normal Form (3NF)", "D) Boyce-Codd Normal Form (BCNF)"],
+        "correct_answer": "C", "explanation": "3NF requires that all non-key attributes are dependent only on the primary key, eliminating transitive dependencies.",
+        "time_limit": 60, "topic": "DBMS"
+    },
+    {
+        "question_text": "Which SQL command is used to delete all rows from a table quickly without logging individual row deletions?",
+        "category": "technical", "difficulty": "medium", "question_type": "mcq",
+        "options": ["A) DELETE", "B) DROP", "C) TRUNCATE", "D) REMOVE"],
+        "correct_answer": "C", "explanation": "TRUNCATE deletes all records and deallocates data pages, which is faster than DELETE.",
+        "time_limit": 60, "topic": "DBMS"
+    },
+    {
+        "question_text": "What is a database index used for primarily?",
+        "category": "technical", "difficulty": "easy", "question_type": "mcq",
+        "options": ["A) Encrypting sensitive table columns", "B) Speeding up query selection searches", "C) Archiving old transactions", "D) Auditing user modifications"],
+        "correct_answer": "B", "explanation": "Indexes store pointers in structures like B-Trees to retrieve table rows rapidly.",
+        "time_limit": 60, "topic": "DBMS"
+    }
+]
+
+os_mcq_fallbacks = [
+    {
+        "question_text": "Which deadlock condition occurs when a process holds a resource while waiting for another resource held by another process?",
+        "category": "technical", "difficulty": "medium", "question_type": "mcq",
+        "options": ["A) Mutual Exclusion", "B) Hold and Wait", "C) No Preemption", "D) Circular Wait"],
+        "correct_answer": "B", "explanation": "Hold and Wait allows processes to hold resources while waiting for other requested items.",
+        "time_limit": 60, "topic": "OS"
+    },
+    {
+        "question_text": "In memory management, what term describes the process of moving inactive memory pages from RAM to secondary storage?",
+        "category": "technical", "difficulty": "easy", "question_type": "mcq",
+        "options": ["A) Paging", "B) Swapping", "C) Fragmentation", "D) Allocation"],
+        "correct_answer": "B", "explanation": "Swapping copies full processes or pages between RAM and swap space on disk.",
+        "time_limit": 60, "topic": "OS"
+    },
+    {
+        "question_text": "Which scheduling algorithm assigns the CPU to the process with the shortest execution time next?",
+        "category": "technical", "difficulty": "easy", "question_type": "mcq",
+        "options": ["A) Round Robin", "B) First-Come, First-Served", "C) Shortest Job First", "D) Priority Scheduling"],
+        "correct_answer": "C", "explanation": "SJF selects the process with the smallest CPU burst requirement to minimize average wait time.",
+        "time_limit": 60, "topic": "OS"
+    },
+    {
+        "question_text": "What does IPC stand for in operating systems?",
+        "category": "technical", "difficulty": "easy", "question_type": "mcq",
+        "options": ["A) Internal Process Counter", "B) Inter-Process Communication", "C) Instruction Pipeline Controller", "D) Intel Processor Core"],
+        "correct_answer": "B", "explanation": "IPC includes mechanisms (like pipes and message queues) allowing processes to exchange data.",
+        "time_limit": 60, "topic": "OS"
+    },
+    {
+        "question_text": "What is the primary function of a semaphore in operating systems?",
+        "category": "technical", "difficulty": "medium", "question_type": "mcq",
+        "options": ["A) Allocating network sockets", "B) Synchronizing process access to shared resources", "C) Checking for virus definitions", "D) Caching static web files"],
+        "correct_answer": "B", "explanation": "Semaphores use integer flags to coordinate mutual exclusion and process synchronization.",
+        "time_limit": 60, "topic": "OS"
+    }
+]
+
+cn_mcq_fallbacks = [
+    {
+        "question_text": "How many bits are used in an IPv4 address?",
+        "category": "technical", "difficulty": "easy", "question_type": "mcq",
+        "options": ["A) 16 bits", "B) 32 bits", "C) 64 bits", "D) 128 bits"],
+        "correct_answer": "B", "explanation": "An IPv4 address contains four octets, totaling 32 bits.",
+        "time_limit": 60, "topic": "CN"
+    },
+    {
+        "question_text": "Which OSI layer is responsible for routing data packets across different networks?",
+        "category": "technical", "difficulty": "easy", "question_type": "mcq",
+        "options": ["A) Physical Layer", "B) Data Link Layer", "C) Network Layer", "D) Transport Layer"],
+        "correct_answer": "C", "explanation": "The Network Layer manages addressing and routes packets across internetwork paths.",
+        "time_limit": 60, "topic": "CN"
+    },
+    {
+        "question_text": "What secure protocol encrypts communication between a web client and a server?",
+        "category": "technical", "difficulty": "easy", "question_type": "mcq",
+        "options": ["A) HTTP", "B) FTP", "C) HTTPS", "D) SMTP"],
+        "correct_answer": "C", "explanation": "HTTPS runs standard HTTP traffic over SSL/TLS to provide encrypted secure web sessions.",
+        "time_limit": 60, "topic": "CN"
+    },
+    {
+        "question_text": "Which service translates human-readable domain names (e.g. google.com) into IP addresses?",
+        "category": "technical", "difficulty": "easy", "question_type": "mcq",
+        "options": ["A) DHCP", "B) DNS", "C) NAT", "D) ARP"],
+        "correct_answer": "B", "explanation": "The Domain Name System (DNS) resolves hostnames to network IP addresses.",
+        "time_limit": 60, "topic": "CN"
+    },
+    {
+        "question_text": "Which transport layer protocol of the TCP/IP suite is connectionless and does not guarantee packet delivery?",
+        "category": "technical", "difficulty": "easy", "question_type": "mcq",
+        "options": ["A) TCP", "B) UDP", "C) ICMP", "D) IP"],
+        "correct_answer": "B", "explanation": "User Datagram Protocol (UDP) is lightweight, connectionless, and has minimal header overhead.",
+        "time_limit": 60, "topic": "CN"
+    }
+]
+
+aptitude_mcq_fallbacks = [
+    {
+        "question_text": "Look at this series: 36, 34, 30, 28, 24, ... What number should come next?",
+        "category": "reasoning", "difficulty": "easy", "question_type": "mcq",
+        "options": ["A) 20", "B) 22", "C) 23", "D) 26"],
+        "correct_answer": "B", "explanation": "This is an alternating subtraction sequence: -2, -4, -2, -4. 24 - 2 is 22.",
+        "time_limit": 60, "topic": "Aptitude"
+    },
+    {
+        "question_text": "If a train runs at 60 km/h, how many meters does it travel in one second?",
+        "category": "reasoning", "difficulty": "medium", "question_type": "mcq",
+        "options": ["A) 10 meters", "B) 15 meters", "C) 16.67 meters", "D) 20 meters"],
+        "correct_answer": "C", "explanation": "Convert km/h to m/s: 60 * (1000 / 3600) = 16.67 m/s.",
+        "time_limit": 60, "topic": "Aptitude"
+    },
+    {
+        "question_text": "A father is 4 times as old as his son. In 20 years, he will be twice as old as his son. How old is the son now?",
+        "category": "reasoning", "difficulty": "medium", "question_type": "mcq",
+        "options": ["A) 5 years", "B) 10 years", "C) 15 years", "D) 12 years"],
+        "correct_answer": "B", "explanation": "Let son = x, father = 4x. In 20 yrs: 4x + 20 = 2(x + 20) -> 2x = 20 -> x = 10.",
+        "time_limit": 60, "topic": "Aptitude"
+    },
+    {
+        "question_text": "Identify the odd one out of the following options.",
+        "category": "reasoning", "difficulty": "easy", "question_type": "mcq",
+        "options": ["A) Java", "B) Python", "C) HTML", "D) C++"],
+        "correct_answer": "C", "explanation": "HTML is a markup language, whereas Java, Python, and C++ are general-purpose programming languages.",
+        "time_limit": 60, "topic": "Aptitude"
+    },
+    {
+        "question_text": "A shopkeeper sells an item for $120, making a profit of 20%. What was the original cost price of the item?",
+        "category": "reasoning", "difficulty": "easy", "question_type": "mcq",
+        "options": ["A) $100", "B) $96", "C) $105", "D) $110"],
+        "correct_answer": "A", "explanation": "Cost price = selling price / 1.20 = 120 / 1.2 = 100.",
+        "time_limit": 60, "topic": "Aptitude"
+    }
+]
+
+sys_design_mcq_fallbacks = [
+    {
+        "question_text": "What is the primary function of a Content Delivery Network (CDN)?",
+        "category": "technical", "difficulty": "easy", "question_type": "mcq",
+        "options": ["A) Compiling server-side templates", "B) Caching static assets physically closer to end-users", "C) Checking database indices for fragmentation", "D) Authenticating users via token signatures"],
+        "correct_answer": "B", "explanation": "CDNs store copies of static content in edge servers globally to reduce load latency.",
+        "time_limit": 60, "topic": "System Design"
+    },
+    {
+        "question_text": "Which mechanism routes incoming request traffic across a pool of backend servers to prevent any single machine from becoming overloaded?",
+        "category": "technical", "difficulty": "easy", "question_type": "mcq",
+        "options": ["A) Reverse DNS Lookup", "B) Load Balancer", "C) Web Proxy", "D) Firewall Gateway"],
+        "correct_answer": "B", "explanation": "Load balancers distribute work traffic evenly, improving availability and redundancy.",
+        "time_limit": 60, "topic": "System Design"
+    },
+    {
+        "question_text": "In system design, what does 'horizontal scaling' refer to?",
+        "category": "technical", "difficulty": "easy", "question_type": "mcq",
+        "options": ["A) Upgrading existing server hardware with more RAM or CPU power", "B) Adding more machine instances or server nodes to the cluster pool", "C) Normalizing tabular database schemas", "D) Compiling web code bundles"],
+        "correct_answer": "B", "explanation": "Horizontal scaling (scaling out) handles load by joining more server nodes to the application pool.",
+        "time_limit": 60, "topic": "System Design"
+    },
+    {
+        "question_text": "What is the purpose of database replication?",
+        "category": "technical", "difficulty": "medium", "question_type": "mcq",
+        "options": ["A) Encrypting backup disk storage", "B) Syncing identical data copies to separate servers to ensure high availability", "C) Automating table normalization", "D) Re-indexing primary keys"],
+        "correct_answer": "B", "explanation": "Replication mirrors data onto standby servers, enabling failover and read load-balancing.",
+        "time_limit": 60, "topic": "System Design"
+    },
+    {
+        "question_text": "What database partitioning technique divides tables horizontally and stores row subsets across independent database servers?",
+        "category": "technical", "difficulty": "hard", "question_type": "mcq",
+        "options": ["A) Indexing", "B) Normalization", "C) Sharding", "D) Caching"],
+        "correct_answer": "C", "explanation": "Sharding distributes row subsets across multiple independent database nodes to spread compute and storage.",
+        "time_limit": 60, "topic": "System Design"
+    }
+]
+
+subject_fallbacks_map = {
+    "DSA": dsa_mcq_fallbacks,
+    "OOP": oop_mcq_fallbacks,
+    "DBMS": dbms_mcq_fallbacks,
+    "OS": os_mcq_fallbacks,
+    "CN": cn_mcq_fallbacks,
+    "Aptitude": aptitude_mcq_fallbacks,
+    "System Design": sys_design_mcq_fallbacks,
+}
+
+async def _generate_single_subject_mcq(
+    subject_name: str,
+    target_count: int,
+    job_title: str
+) -> tuple[str, list]:
+    if target_count <= 0:
+        return subject_name, []
+
+    logger.info(f"Starting MCQ generation for subject '{subject_name}' (target count: {target_count}) for role '{job_title}'")
+
+    # Map subject category for database schema consistency
+    category_name = "technical"
+    if subject_name == "DSA":
+        category_name = "dsa"
+    elif subject_name == "Aptitude":
+        category_name = "reasoning"
+
+    prompt = f"""
+You are an expert test creator.
+Create a comprehensive multiple-choice test of exactly {target_count} questions based on:
+- Subject: "{subject_name}"
+- Target Job Title: "{job_title}"
+
+Generate EXACTLY {target_count} multiple-choice questions (MCQs) for the subject "{subject_name}".
+Each question must have category="{category_name}", question_type="mcq", options as a list of exactly 4 choices (A, B, C, D), and correct_answer as the letter of the correct choice (A, B, C, or D).
+The questions should test knowledge of "{subject_name}" and should be relevant for a candidate applying for the role of "{job_title}".
+Do NOT use placeholders or truncation.
+
+Difficulty target: You must provide a balanced mix of easy, medium, and hard difficulty questions (e.g. roughly equal distribution of 'easy', 'medium', and 'hard' values in the 'difficulty' field).
+
+CRITICAL CONCISENESS & OUTPUT LIMIT RULES:
+- Keep all question_text, options, correct_answer, and explanation as brief as possible.
+- The explanation MUST be a single short sentence under 10 words.
+- This is strictly required to prevent output token limit truncation.
+
+STRICT FORMATTING RULE:
+- You must respond with ONLY the raw JSON object.
+- Output compact minified JSON with no unnecessary whitespace, newlines, or indentation between JSON tokens.
+- Do not include any reasoning, explanation, planning, markdown blocks, or commentary before or after the JSON.
+- Your first character must be '{{' and your last character must be '}}'.
+
+Return JSON in this format:
+
+{{
+  "questions": [
+    {{
+      "question_text": "The question statement.",
+      "category": "{category_name}",
+      "difficulty": "easy" | "medium" | "hard",
+      "question_type": "mcq",
+      "options": ["A) ...", "B) ...", "C) ...", "D) ..."],
+      "correct_answer": "A" | "B" | "C" | "D",
+      "explanation": "Short single sentence under 10 words.",
+      "time_limit": 60
+    }}
+  ]
+}}
+"""
+
+    valid_qs = []
+    content = None
+
+    async def make_api_call_with_retry(custom_prompt=None):
+        nonlocal content
+        active_prompt = custom_prompt if custom_prompt is not None else prompt
+        try:
+            response = await asyncio.to_thread(
+                _call_openrouter_api,
+                messages=[
+                    {"role": "system", "content": "You are a helpful assistant that outputs only raw, valid JSON objects matching the requested format."},
+                    {"role": "user", "content": active_prompt}
+                ],
+                temperature=0.7,
+                timeout=60.0,
+                max_tokens=4000,
+                response_format={"type": "json_object"}
+            )
+            content = response.choices[0].message.content if (response.choices and response.choices[0].message) else None
+            return content
+        except Exception as e:
+            is_timeout_or_connection = (
+                isinstance(e, (openai.APITimeoutError, openai.APIConnectionError)) or
+                "timeout" in str(e).lower() or
+                "timed out" in str(e).lower() or
+                "connection" in str(e).lower() or
+                "connect" in str(e).lower()
+            )
+            is_daily_limit = (
+                isinstance(e, DailyQuotaExceededError) or
+                (isinstance(e, openai.RateLimitError) and ("per-day" in str(e).lower() or "per day" in str(e).lower() or "daily" in str(e).lower()))
+            )
+            if is_timeout_or_connection and not is_daily_limit:
+                logger.warning(f"Timeout or connection error on subject {subject_name} generation: {e}. Retrying once in 2 seconds...")
+                await asyncio.sleep(2.0)
+                response = await asyncio.to_thread(
+                    _call_openrouter_api,
+                    messages=[
+                        {"role": "system", "content": "You are a helpful assistant that outputs only raw, valid JSON objects matching the requested format."},
+                        {"role": "user", "content": active_prompt}
+                    ],
+                    temperature=0.7,
+                    timeout=60.0,
+                    max_tokens=4000,
+                    response_format={"type": "json_object"}
+                )
+                content = response.choices[0].message.content if (response.choices and response.choices[0].message) else None
+                return content
+            else:
+                raise e
+
+    def validate_and_parse_questions(raw_content) -> list:
+        parsed_data = _clean_json_response(raw_content)
+        if isinstance(parsed_data, dict) and "questions" in parsed_data:
+            extracted = parsed_data["questions"]
+        elif isinstance(parsed_data, list):
+            extracted = parsed_data
+        else:
+            extracted = []
+        
+        parsed_qs = []
+        for q in extracted:
+            if not isinstance(q, dict):
+                continue
+            is_structure_valid = (
+                isinstance(q.get("question_text"), str)
+                and q.get("question_text").strip()
+                and q.get("correct_answer") is not None
+                and str(q.get("correct_answer")).strip()
+            )
+            if not is_structure_valid or _is_low_quality_question(q):
+                continue
+            
+            q['category'] = category_name
+            q['question_type'] = 'mcq'
+            q['time_limit'] = 60
+            q['topic'] = subject_name
+            if q.get('difficulty') not in ['easy', 'medium', 'hard']:
+                q['difficulty'] = 'medium'
+            parsed_qs.append(q)
+        return parsed_qs
+
+    # Attempt 1
+    try:
+        raw_content = await make_api_call_with_retry()
+        valid_qs = validate_and_parse_questions(raw_content)
+        logger.info(f"LLM returned {len(valid_qs)} valid questions for subject '{subject_name}' on first attempt")
+    except Exception as e:
+        logger.warning(f"Subject '{subject_name}' generation failed on first attempt: {e}. Attempting partial extraction.")
+        if content and isinstance(content, str) and content.strip():
+            try:
+                extracted_qs = extract_complete_questions_from_truncated(content)
+                for q in extracted_qs:
+                    if isinstance(q, dict) and q.get("question_text") and q.get("correct_answer") and not _is_low_quality_question(q):
+                        q['category'] = category_name
+                        q['question_type'] = 'mcq'
+                        q['time_limit'] = 60
+                        q['topic'] = subject_name
+                        if q.get('difficulty') not in ['easy', 'medium', 'hard']:
+                            q['difficulty'] = 'medium'
+                        valid_qs.append(q)
+                logger.info(f"Partially extracted {len(valid_qs)} valid questions for subject '{subject_name}'")
+            except Exception as pe:
+                logger.warning(f"Partial extraction failed for subject {subject_name}: {pe}")
+
+    # Retries for dynamic subjects without fallbacks
+    if len(valid_qs) < target_count and subject_name not in subject_fallbacks_map:
+        for attempt in range(2):
+            needed_count = target_count - len(valid_qs)
+            logger.info(f"Subject '{subject_name}' has only {len(valid_qs)}/{target_count} questions. Retrying LLM call (attempt {attempt + 1}/2) for {needed_count} more questions.")
+            
+            retry_prompt = f"""
+You are a test creator.
+Generate EXACTLY {needed_count} multiple-choice questions (MCQs) on the subject: "{subject_name}" for a "{job_title}" role.
+
+For each question, output:
+- question_text: A clear question about "{subject_name}".
+- options: Exactly 4 options starting with "A) ", "B) ", "C) ", "D) ".
+- correct_answer: The correct letter ("A", "B", "C", or "D").
+- explanation: A short sentence under 10 words.
+
+You must respond with ONLY the raw JSON object, without markdown block formatting or extra text.
+
+JSON format:
+{{
+  "questions": [
+    {{
+      "question_text": "Question about {subject_name}?",
+      "category": "{category_name}",
+      "difficulty": "medium",
+      "question_type": "mcq",
+      "options": ["A) Option 1", "B) Option 2", "C) Option 3", "D) Option 4"],
+      "correct_answer": "A",
+      "explanation": "Brief explanation.",
+      "time_limit": 60
+    }}
+  ]
+}}
+"""
+            try:
+                content = None
+                raw_content = await make_api_call_with_retry(custom_prompt=retry_prompt)
+                retry_qs = validate_and_parse_questions(raw_content)
+                valid_qs.extend(retry_qs)
+                logger.info(f"Attempt {attempt + 1} returned {len(retry_qs)} valid questions. Total is now {len(valid_qs)}")
+                if len(valid_qs) >= target_count:
+                    break
+            except Exception as re:
+                logger.warning(f"Retry attempt {attempt + 1} for subject '{subject_name}' failed: {re}")
+                if content and isinstance(content, str) and content.strip():
+                    try:
+                        extracted_qs = extract_complete_questions_from_truncated(content)
+                        extracted_count = 0
+                        for q in extracted_qs:
+                            if isinstance(q, dict) and q.get("question_text") and q.get("correct_answer") and not _is_low_quality_question(q):
+                                q['category'] = category_name
+                                q['question_type'] = 'mcq'
+                                q['time_limit'] = 60
+                                q['topic'] = subject_name
+                                if q.get('difficulty') not in ['easy', 'medium', 'hard']:
+                                    q['difficulty'] = 'medium'
+                                valid_qs.append(q)
+                                extracted_count += 1
+                        logger.info(f"Partially extracted {extracted_count} questions on retry attempt {attempt + 1}")
+                        if len(valid_qs) >= target_count:
+                            break
+                    except Exception as pe:
+                        logger.warning(f"Partial extraction on retry failed: {pe}")
+
+    return subject_name, valid_qs[:target_count]
+
+async def generate_subject_quiz(
+    job_title: str,
+    subjects: List[str],
+    count: int
+) -> tuple[list, str]:
+    """
+    Generates a subject-based MCQ-only quiz.
+    Distributes count questions as evenly as possible across subjects.
+    Returns (questions_list, detected_role_name)
+    """
+    if not subjects:
+        logger.warning("generate_subject_quiz called with empty subjects list.")
+        return [], job_title
+
+    logger.info(f"Generating subject quiz: Overall target={count}, job_title='{job_title}', subjects={subjects}")
+
+    # Distribute count across subjects as evenly as possible
+    base_qty = count // len(subjects)
+    remainder = count % len(subjects)
+    subject_counts = {}
+    for i, sub in enumerate(subjects):
+        subject_counts[sub] = base_qty + (1 if i < remainder else 0)
+
+    logger.info(f"Subject distribution plan: {subject_counts}")
+
+    task_objects = []
+    for sub, sub_count in subject_counts.items():
+        if sub_count > 0:
+            task_objects.append(
+                asyncio.create_task(_generate_single_subject_mcq(sub, sub_count, job_title))
+            )
+
+    subject_results = {}
+    if task_objects:
+        try:
+            for coro in asyncio.as_completed(task_objects):
+                sub, res_qs = await coro
+                logger.info(f"Received concurrent result: Subject '{sub}' returned {len(res_qs)} validated questions")
+                subject_results[sub] = res_qs
+        except Exception as e:
+            logger.error(f"Error during concurrent subject quiz generation: {e}. Cancelling tasks.")
+            for t in task_objects:
+                if not t.done():
+                    t.cancel()
+            raise e
+
+    logger.info("Finished all concurrent subject LLM calls. Aggregating results...")
+    questions = []
+    for sub in subjects:
+        res_qs = subject_results.get(sub, [])
+        questions.extend(res_qs)
+
+    # Fallbacks check
+    for sub in subjects:
+        sub_target = subject_counts[sub]
+        sub_qs = [q for q in questions if q.get('topic') == sub]
+        sub_count = len(sub_qs)
+
+        if sub_count < sub_target:
+            needed = sub_target - sub_count
+            logger.warning(f"Subject '{sub}' has {sub_count}/{sub_target} valid questions. Triggering fallback for {needed} questions.")
+            fallbacks = subject_fallbacks_map.get(sub, [])
+            if fallbacks:
+                for i in range(needed):
+                    fb = fallbacks[i % len(fallbacks)]
+                    fb_copy = fb.copy()
+                    fb_copy['topic'] = sub
+                    questions.append(fb_copy)
+            else:
+                logger.warning(f"No custom fallbacks defined for subject '{sub}'. Skipping generic fallback to avoid unrelated questions.")
+
+    logger.info(f"Final aggregated subject quiz questions count: {len(questions)}")
+    # Return exactly target count
+    return questions[:count], job_title
 
 def evaluate_dsa_code_with_llm(question_text: str, correct_answer: str, user_code: str, language: Optional[str] = None) -> dict:
     """

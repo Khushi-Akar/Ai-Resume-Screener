@@ -11,7 +11,7 @@ export default function RequireAuth({ children }) {
 
   useEffect(() => {
     if (!isAuth) {
-      if (location.pathname === '/upload' || location.pathname === '/tailor') {
+      if (location.pathname === '/upload' || location.pathname === '/tailor' || location.pathname.startsWith('/quiz')) {
         setDraftSourcePath(location.pathname);
       }
     }

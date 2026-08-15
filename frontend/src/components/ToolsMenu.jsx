@@ -1,5 +1,6 @@
 import { useState, useRef, useEffect } from "react";
 import { useNavigate } from "react-router-dom";
+import { useTheme } from "../hooks/useTheme";
 
 const TargetIcon = () => (
   <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8">
@@ -16,9 +17,9 @@ const PencilIcon = () => (
     <path d="M4 20h4L18.5 9.5a2.1 2.1 0 00-3-3L5 17v3z" /><path d="M13.5 6.5l3 3" />
   </svg>
 );
-const FlameIcon = () => (
+const MessageSquareIcon = () => (
   <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8">
-    <path d="M12 3s-5 4.5-5 9a5 5 0 0010 0c0-1.2-.5-2-1-2.7.1 1.4-.7 2.2-1.5 2.2-1 0-1.5-.8-1.2-2C13.8 7 12 3 12 3z" />
+    <path d="M21 15a2 2 0 01-2 2H7l-4 4V5a2 2 0 012-2h14a2 2 0 012 2z" />
   </svg>
 );
 
@@ -40,24 +41,17 @@ const TOOLS = [
     enabled: true,
   },
   {
-    id: "pika-edit",
-    icon: <PencilIcon />,
-    title: "Edit Resume",
-    subtitle: "Edit your PDF resume in its original design",
-    path: "/edit",
-    enabled: false,
-  },
-  {
-    id: "roast",
-    icon: <FlameIcon />,
-    title: "AI Resume Roast",
-    subtitle: "Brutally honest AI feedback in 60s",
-    path: "/roast",
-    enabled: false,
+    id: "practice-interview",
+    icon: <MessageSquareIcon />,
+    title: "Practice Interview",
+    subtitle: "Mock AI behavioral & technical interview",
+    path: "/interview-prep",
+    enabled: true,
   },
 ];
 
 export default function ToolsMenu() {
+  const { theme } = useTheme();
   const [open, setOpen] = useState(false);
   const ref = useRef(null);
   const navigate = useNavigate();
@@ -76,6 +70,30 @@ export default function ToolsMenu() {
     navigate(tool.path);
   };
 
+  const panelStyle = {
+    ...styles.panel,
+    background: theme === "dark" ? "#1f2937" : "#fff",
+    borderColor: theme === "dark" ? "#374151" : "#E5E8F0",
+    boxShadow: theme === "dark" ? "0 20px 45px rgba(0,0,0,0.3)" : "0 20px 45px rgba(16,21,31,0.14)",
+  };
+
+  const itemTitleStyle = {
+    ...styles.itemTitle,
+    color: theme === "dark" ? "#f9fafb" : "#10151F",
+  };
+
+  const itemSubtitleStyle = {
+    ...styles.itemSubtitle,
+    color: theme === "dark" ? "#9ca3af" : "#667085",
+  };
+
+  const soonStyle = {
+    ...styles.soon,
+    color: theme === "dark" ? "#9ca3af" : "#667085",
+    background: theme === "dark" ? "rgba(156, 163, 175, 0.1)" : "#F1F2F6",
+    borderColor: theme === "dark" ? "#374151" : "#D3D8E4",
+  };
+
   return (
     <div style={styles.wrap} ref={ref}>
       <button style={styles.trigger} onClick={() => setOpen((o) => !o)}>
@@ -83,23 +101,43 @@ export default function ToolsMenu() {
       </button>
 
       {open && (
-        <div style={styles.panel}>
+        <div style={panelStyle}>
           {TOOLS.map((tool) => {
             let chipStyle = { ...styles.iconChip };
-            if (tool.id === 'tailor') {
-              chipStyle.background = "#E6F8F6";
-              chipStyle.color = "#0D9488";
-            } else if (tool.id === 'ats-check') {
-              chipStyle.background = "#EEF2FF";
-              chipStyle.color = "#4F46E5";
+            if (theme === 'dark') {
+              if (tool.id === 'tailor') {
+                chipStyle.background = "rgba(13, 148, 136, 0.15)";
+                chipStyle.color = "#0D9488";
+              } else if (tool.id === 'ats-check') {
+                chipStyle.background = "rgba(79, 70, 229, 0.15)";
+                chipStyle.color = "#818CF8";
+              } else if (tool.id === 'practice-interview') {
+                chipStyle.background = "rgba(245, 158, 11, 0.15)";
+                chipStyle.color = "#FBBF24";
+              } else {
+                chipStyle.background = "rgba(156, 163, 175, 0.1)";
+                chipStyle.color = "#9ca3af";
+              }
             } else {
-              chipStyle.background = "#F1F2F6";
-              chipStyle.color = "#667085";
+              if (tool.id === 'tailor') {
+                chipStyle.background = "#E6F8F6";
+                chipStyle.color = "#0D9488";
+              } else if (tool.id === 'ats-check') {
+                chipStyle.background = "#EEF2FF";
+                chipStyle.color = "#4F46E5";
+              } else if (tool.id === 'practice-interview') {
+                chipStyle.background = "#FEF3E2";
+                chipStyle.color = "#D97706";
+              } else {
+                chipStyle.background = "#F1F2F6";
+                chipStyle.color = "#667085";
+              }
             }
 
             return (
               <button
                 key={tool.id}
+                className="hover:bg-gray-50 dark:hover:bg-gray-700/50 transition-colors duration-150"
                 style={{ ...styles.item, cursor: tool.enabled ? "pointer" : "default", opacity: tool.enabled ? 1 : 0.55 }}
                 onClick={() => handleSelect(tool)}
                 disabled={!tool.enabled}
@@ -107,10 +145,10 @@ export default function ToolsMenu() {
                 <span style={chipStyle}>{tool.icon}</span>
                 <span style={styles.itemText}>
                   <span style={styles.itemTitleRow}>
-                    <span style={styles.itemTitle}>{tool.title}</span>
-                    {!tool.enabled && <span style={styles.soon}>Coming soon</span>}
+                    <span style={itemTitleStyle}>{tool.title}</span>
+                    {!tool.enabled && <span style={soonStyle}>Coming soon</span>}
                   </span>
-                  <span style={styles.itemSubtitle}>{tool.subtitle}</span>
+                  <span style={itemSubtitleStyle}>{tool.subtitle}</span>
                 </span>
               </button>
             );

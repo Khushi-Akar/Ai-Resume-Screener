@@ -1,10 +1,9 @@
-import { useState, useRef, useEffect } from "react";
+import { useState, useEffect } from "react";
 import { useNavigate, useLocation } from "react-router-dom";
 import { uploadAndAtsCheck } from "../api/client";
 import { useDraft } from "../context/DraftContext";
+import FileDropzone from "../components/FileDropzone";
 import "./UploadPage.css";
-
-const MAX_FILE_BYTES = 5 * 1024 * 1024; // 5MB
 
 const FileIcon = () => (
   <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8">
@@ -23,18 +22,6 @@ const CheckIcon = () => (
   </svg>
 );
 
-function DocIcon({ state }) {
-  const stroke = state === "done" ? "#0F9D6C" : state === "active" ? "#4F46E5" : "#CBD5E1";
-  return (
-    <div className="up-doc-icon">
-      <svg viewBox="0 0 46 58" fill="none">
-        <rect x="1" y="1" width="44" height="56" rx="4" stroke={stroke} strokeWidth="1.6" />
-        <path d="M9 16h20M9 24h28M9 32h28M9 40h18" stroke={stroke} strokeWidth="1.6" strokeLinecap="round" opacity="0.75" />
-      </svg>
-    </div>
-  );
-}
-
 export default function UploadPage() {
   const navigate = useNavigate();
   const location = useLocation();
@@ -47,11 +34,9 @@ export default function UploadPage() {
 
   const [file, setFile] = useState(null);
   const [fileError, setFileError] = useState("");
-  const [dragActive, setDragActive] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [errorMsg, setErrorMsg] = useState("");
   const [attempted, setAttempted] = useState(false);
-  const fileInputRef = useRef(null);
 
   // Restore draft on mount if applicable
   useEffect(() => {
@@ -60,39 +45,6 @@ export default function UploadPage() {
       clearDraft();
     }
   }, [draftSourcePath, location.pathname, draftResumeFile, clearDraft]);
-
-  const acceptFile = (f) => {
-    if (!f) return;
-    setFileError("");
-    if (f.type !== "application/pdf") {
-      setFileError("Only PDF files are supported.");
-      return;
-    }
-    if (f.size > MAX_FILE_BYTES) {
-      setFileError("File is larger than 5MB.");
-      return;
-    }
-    setFile(f);
-    
-    // Read the file as an ArrayBuffer to create a persistent in-memory copy.
-    // This prevents the browser from revoking access to the underlying file path
-    // when the file input element is unmounted during the login redirect flow.
-    const reader = new FileReader();
-    reader.onload = () => {
-      const arrayBuffer = reader.result;
-      const safeBlob = new Blob([arrayBuffer], { type: f.type });
-      const safeFile = new File([safeBlob], f.name, { type: f.type, lastModified: f.lastModified });
-      setFile(safeFile);
-      setDraftResumeFile(safeFile);
-    };
-    reader.readAsArrayBuffer(f);
-  };
-
-  const handleDrop = (e) => {
-    e.preventDefault();
-    setDragActive(false);
-    acceptFile(e.dataTransfer.files?.[0]);
-  };
 
   const requiredMet = Boolean(file);
 
@@ -173,37 +125,23 @@ export default function UploadPage() {
                 <div className="up-upload-card">
                   <div className="up-upload-label">
                     <span className="up-upload-title">
-                      <FileIcon /> Resume (PDF)
+                      <FileIcon /> Resume (PDF) <span className="text-red-500">*</span>
                     </span>
-                    <span className="up-req">required</span>
                   </div>
-                  <div
-                    className={`up-dropzone ${dragActive ? "drag-active" : ""} ${file ? "has-file" : ""}`}
-                    onDragOver={(e) => { e.preventDefault(); setDragActive(true); }}
-                    onDragLeave={() => setDragActive(false)}
-                    onDrop={handleDrop}
-                    onClick={() => fileInputRef.current?.click()}
-                  >
-                    <input ref={fileInputRef} type="file" accept="application/pdf" className="up-file-input"
-                      onClick={(e) => e.stopPropagation()}
-                      onChange={(e) => acceptFile(e.target.files?.[0])} />
-                    {!file ? (
-                      <>
-                        <DocIcon state={dragActive ? "active" : "idle"} />
-                        <p className="up-drop-title">Drag your PDF here, or <span>browse</span></p>
-                        <p className="up-drop-sub">PDF ONLY · MAX 5MB</p>
-                      </>
-                    ) : (
-                      <>
-                        <DocIcon state="done" />
-                        <div className="up-file-result">
-                          <span className="up-file-name">{file.name}</span>
-                          <button type="button" className="up-file-remove"
-                            onClick={(e) => { e.stopPropagation(); setFile(null); setDraftResumeFile(null); }}>remove</button>
-                        </div>
-                      </>
-                    )}
-                  </div>
+                  <FileDropzone
+                    file={file}
+                    onFileSelect={(selectedFile) => {
+                      setFileError("");
+                      setFile(selectedFile);
+                      setDraftResumeFile(selectedFile);
+                    }}
+                    onFileRemove={() => {
+                      setFile(null);
+                      setDraftResumeFile(null);
+                    }}
+                    onValidationError={(err) => setFileError(err)}
+                    classNamePrefix="up"
+                  />
                   {fileError && <div className="up-field-error">{fileError}</div>}
                   {attempted && !file && !fileError && <div className="up-field-error">Upload your resume as a PDF to continue.</div>}
                 </div>

@@ -23,9 +23,9 @@ const PencilIcon = () => (
   </svg>
 );
 
-const FlameIcon = () => (
+const MessageSquareIcon = () => (
   <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" className="w-5 h-5">
-    <path strokeLinecap="round" strokeLinejoin="round" d="M12 3s-5 4.5-5 9a5 5 0 0010 0c0-1.2-.5-2-1-2.7.1 1.4-.7 2.2-1.5 2.2-1 0-1.5-.8-1.2-2C13.8 7 12 3 12 3z" />
+    <path strokeLinecap="round" strokeLinejoin="round" d="M21 15a2 2 0 01-2 2H7l-4 4V5a2 2 0 012-2h14a2 2 0 012 2z" />
   </svg>
 );
 
@@ -116,7 +116,7 @@ export default function Home() {
 
         {/* Active Tools Section */}
         <div id="active-tools" className="space-y-6 pt-4">
-          <div className="grid grid-cols-1 md:grid-cols-2 gap-8">
+          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-8">
             
             {/* Tailor with JD Card */}
             <button
@@ -166,67 +166,29 @@ export default function Home() {
               </div>
             </button>
 
-          </div>
-        </div>
-
-        {/* Coming Soon Section */}
-        <div className="pt-8 border-t border-gray-200/50 dark:border-gray-700/50 space-y-6">
-          <h3 className="text-xs font-bold uppercase tracking-wider text-gray-400 dark:text-gray-550 text-left">
-            More Tools Coming Soon
-          </h3>
-          <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
-            
-            {/* Edit Resume Card */}
-            <div className="bg-gray-50/40 dark:bg-gray-900/10 rounded-3xl border border-gray-200/60 dark:border-gray-800 p-8 flex flex-col justify-between h-full relative">
+            {/* Practice Interview Card */}
+            <button
+              onClick={() => navigate('/interview-prep')}
+              className="group text-left bg-white dark:bg-gray-800 rounded-3xl border border-gray-200/70 dark:border-gray-700/80 p-8 shadow-md hover:shadow-xl hover:-translate-y-1 hover:border-amber-500/40 dark:hover:border-amber-500/40 transition-all duration-350 flex flex-col justify-between h-full cursor-pointer focus:outline-none focus:ring-2 focus:ring-amber-500"
+            >
               <div>
-                <div className="flex justify-between items-start mb-6">
-                  <div className="bg-gray-100 dark:bg-gray-900 text-gray-400 dark:text-gray-600 w-12 h-12 rounded-2xl flex items-center justify-center border border-gray-200/30 dark:border-gray-850">
-                    <PencilIcon />
-                  </div>
-                  <span className="text-[9px] font-extrabold uppercase tracking-wider bg-gray-100 dark:bg-gray-855 text-gray-500 dark:text-gray-400 border border-gray-200/50 dark:border-gray-800 px-2.5 py-0.5 rounded-md">
-                    Coming Soon
-                  </span>
+                <div className="bg-amber-50 dark:bg-amber-950/40 text-amber-600 dark:text-amber-400 w-12 h-12 rounded-2xl flex items-center justify-center mb-6 border border-amber-100/50 dark:border-amber-900/30 transition-colors">
+                  <MessageSquareIcon />
                 </div>
-                <h2 className="text-lg font-bold text-gray-400 dark:text-gray-550">
-                  Edit Resume
+                <h2 className="text-xl font-extrabold text-gray-900 dark:text-white group-hover:text-amber-600 dark:group-hover:text-amber-400 transition-colors">
+                  Practice Interview
                 </h2>
-                <p className="text-xs text-gray-400 dark:text-gray-550 mt-2 font-medium leading-relaxed">
-                  Edit your PDF resume in its original format and layout structure. Correct details and design spacing directly.
+                <p className="text-xs text-gray-500 dark:text-gray-400 mt-2 font-medium leading-relaxed">
+                  Practice dynamic behavioral & technical interview questions generated from your target job description. Get real-time audio analysis and a detailed report.
                 </p>
               </div>
-              <div className="mt-8 flex items-center text-xs font-bold text-gray-400 dark:text-gray-600 gap-1.5">
-                <svg className="w-3.5 h-3.5" fill="none" stroke="currentColor" strokeWidth="2.5" viewBox="0 0 24 24">
-                  <path strokeLinecap="round" strokeLinejoin="round" d="M16.5 10.5V6.75a4.5 4.5 0 10-9 0v3.75m-.75 11.25h10.5a2.25 2.25 0 002.25-2.25v-6.75a2.25 2.25 0 00-2.25-2.25H6.75a2.25 2.25 0 00-2.25 2.25v6.75a2.25 2.25 0 002.25 2.25z" />
+              <div className="mt-8 inline-flex items-center justify-center px-4 py-2.5 rounded-xl text-xs font-bold bg-amber-600 hover:bg-amber-700 dark:bg-amber-500 dark:hover:bg-amber-600 text-white gap-2 transition-all w-fit shadow-sm shadow-amber-600/10">
+                Open Tool
+                <svg className="w-4 h-4 transition-transform group-hover:translate-x-0.5" fill="none" stroke="currentColor" strokeWidth="2.5" viewBox="0 0 24 24">
+                  <path strokeLinecap="round" strokeLinejoin="round" d="M13.5 4.5L21 12m0 0l-7.5 7.5M21 12H3" />
                 </svg>
-                Locked
               </div>
-            </div>
-
-            {/* AI Resume Roast Card */}
-            <div className="bg-gray-50/40 dark:bg-gray-900/10 rounded-3xl border border-gray-200/60 dark:border-gray-800 p-8 flex flex-col justify-between h-full relative">
-              <div>
-                <div className="flex justify-between items-start mb-6">
-                  <div className="bg-gray-100 dark:bg-gray-900 text-gray-400 dark:text-gray-600 w-12 h-12 rounded-2xl flex items-center justify-center border border-gray-200/30 dark:border-gray-850">
-                    <FlameIcon />
-                  </div>
-                  <span className="text-[9px] font-extrabold uppercase tracking-wider bg-gray-150 dark:bg-gray-855 text-gray-500 dark:text-gray-400 border border-gray-200/50 dark:border-gray-800 px-2.5 py-0.5 rounded-md">
-                    Coming Soon
-                  </span>
-                </div>
-                <h2 className="text-lg font-bold text-gray-400 dark:text-gray-550">
-                  AI Resume Roast
-                </h2>
-                <p className="text-xs text-gray-400 dark:text-gray-550 mt-2 font-medium leading-relaxed">
-                  Get brutally honest, raw, and high-impact AI critique on your resume structure, content, and formatting mistakes in 60 seconds.
-                </p>
-              </div>
-              <div className="mt-8 flex items-center text-xs font-bold text-gray-400 dark:text-gray-600 gap-1.5">
-                <svg className="w-3.5 h-3.5" fill="none" stroke="currentColor" strokeWidth="2.5" viewBox="0 0 24 24">
-                  <path strokeLinecap="round" strokeLinejoin="round" d="M16.5 10.5V6.75a4.5 4.5 0 10-9 0v3.75m-.75 11.25h10.5a2.25 2.25 0 002.25-2.25v-6.75a2.25 2.25 0 00-2.25-2.25H6.75a2.25 2.25 0 00-2.25 2.25v6.75a2.25 2.25 0 002.25 2.25z" />
-                </svg>
-                Locked
-              </div>
-            </div>
+            </button>
 
           </div>
         </div>

@@ -26,6 +26,20 @@
   box-sizing: border-box;
 }
 
+/* ---------- Dark Mode Overrides ---------- */
+.dark .up-page {
+  --ats-bg: #111827;
+  --ats-surface: #1f2937;
+  --ats-surface-2: #111827;
+  --ats-border: #374151;
+  --ats-border-strong: #4b5563;
+  --ats-text: #f9fafb;
+  --ats-text-muted: #9ca3af;
+  --ats-accent-tint: rgba(79, 70, 229, 0.15);
+  --ats-teal-tint: rgba(15, 157, 108, 0.15);
+  --ats-coral-tint: rgba(225, 74, 62, 0.15);
+}
+
 .up-shell {
   max-width: 1280px;
   width: 100%;

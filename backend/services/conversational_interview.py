@@ -92,55 +92,18 @@ When action is CLOSE, set question to empty string and add:
 """
 
 
-def start_interview(resume_text: str, job_description: str) -> dict:
+def start_interview(resume_text: str = "", job_description: str = "") -> dict:
     """
-    Start the interview — AI decides the very first question
-    based on resume + JD context.
-    Returns the first question object.
+    Start the interview with a fixed, warm opening question (Question 1)
+    before transitioning into technical and role-specific questions.
     """
-    prompt = f"""
-You are about to start interviewing a candidate.
-
-CANDIDATE RESUME:
-{resume_text[:2000]}
-
-JOB DESCRIPTION:
-{job_description[:1500]}
-
-Start the interview with a warm opening and your FIRST question.
-The first question should be a good opener — typically asking them
-to walk you through a relevant project or their background.
-
-Return JSON as specified in your system instructions.
-"""
-    combined_prompt = f"{INTERVIEWER_SYSTEM_PROMPT}\n\n---\n\n{prompt}"
-    for attempt in range(3):
-        try:
-            response = _call_openrouter_api(
-                messages=[
-                    {"role": "user", "content": combined_prompt},
-                ],
-                temperature=0.7,
-                timeout=25.0
-            )
-            content = response.choices[0].message.content
-            print(f"\n=== FIRST QUESTION (Attempt {attempt+1}) ===\n", content)
-            if not content or not content.strip():
-                print("WARNING: LLM returned empty response for start_interview")
-                raise ValueError("Empty response from LLM")
-            return _clean_json_response(content)
-        except Exception as e:
-            print(f"Error in start_interview (Attempt {attempt+1}):", e)
-            if attempt < 2:
-                time.sleep(1)
-            else:
-                return {
-                    "action": "PIVOT",
-                    "question": "Welcome to the interview. To start off, could you please introduce yourself and walk me through one of your recent technical projects?",
-                    "topic": "intro",
-                    "category": "behavioural",
-                    "difficulty": "easy"
-                }
+    return {
+        "action": "PIVOT",
+        "question": "Welcome to your interview! To start off, could you tell me a bit about yourself, your background, and what brings you to this role?",
+        "topic": "Introduction & Background",
+        "category": "INTRO",
+        "difficulty": "easy"
+    }
 
 
 def get_next_question(
@@ -149,7 +112,7 @@ def get_next_question(
     resume_text: str,
     job_description: str,
     question_number: int,
-    max_questions: int = 9,
+    max_questions: int = 10,
 ) -> dict:
     """
     Given the full conversation history and the candidate's latest answer,
@@ -215,36 +178,33 @@ CRITICAL CONSTRAINTS:
 """
 
     combined_prompt = f"{INTERVIEWER_SYSTEM_PROMPT}\n\n---\n\n{prompt}"
-    for attempt in range(3):
-        try:
-            response = _call_openrouter_api(
-                messages=[
-                    {"role": "user", "content": combined_prompt},
-                ],
-                temperature=0.7,
-                timeout=25.0
-            )
-            content = response.choices[0].message.content
-            print(f"\n=== QUESTION {question_number} DECISION (Attempt {attempt+1}) ===\n", content)
-            if not content or not content.strip():
-                print("WARNING: LLM returned empty response for get_next_question")
-                raise ValueError("Empty response from LLM")
-            result = _clean_json_response(content)
-            if is_skip and result.get("action") not in ("PIVOT", "CLOSE"):
-                result["action"] = "PIVOT"
-            return result
-        except Exception as e:
-            print(f"Error in get_next_question (Attempt {attempt+1}):", e)
-            if attempt < 2:
-                time.sleep(1)
-            else:
-                return {
-                    "action": "PIVOT",
-                    "question": "That's interesting. Can you tell me about another project or technical challenge you faced recently?",
-                    "topic": "technical",
-                    "category": "technical",
-                    "difficulty": "medium"
-                }
+    try:
+        response = _call_openrouter_api(
+            messages=[
+                {"role": "user", "content": combined_prompt},
+            ],
+            temperature=0.7,
+            timeout=45.0,
+            hard_timeout=55.0
+        )
+        content = response.choices[0].message.content
+        print(f"\n=== QUESTION {question_number} DECISION ===\n", content)
+        if not content or not content.strip():
+            print("WARNING: LLM returned empty response for get_next_question")
+            raise ValueError("Empty response from LLM")
+        result = _clean_json_response(content)
+        if is_skip and result.get("action") not in ("PIVOT", "CLOSE"):
+            result["action"] = "PIVOT"
+        return result
+    except Exception as e:
+        print(f"Error in get_next_question:", e)
+        return {
+            "action": "PIVOT",
+            "question": "That's interesting. Can you tell me about another project or technical challenge you faced recently?",
+            "topic": "technical",
+            "category": "technical",
+            "difficulty": "medium"
+        }
 
 
 def evaluate_full_interview(
@@ -314,24 +274,21 @@ Provide a comprehensive evaluation. Return ONLY valid JSON:
 }}
 """
 
-    for attempt in range(3):
-        try:
-            response = _call_openrouter_api(
-                messages=[{"role": "user", "content": prompt}],
-                temperature=0.3,
-            )
-            content = response.choices[0].message.content
-            print(f"\n=== FINAL EVALUATION (Attempt {attempt+1}) ===\n", content)
+    try:
+        response = _call_openrouter_api(
+            messages=[{"role": "user", "content": prompt}],
+            temperature=0.3,
+            timeout=55.0,
+            hard_timeout=60.0
+        )
+        content = response.choices[0].message.content
+        print(f"\n=== FINAL EVALUATION ===\n", content)
+        
+        if not content or not content.strip():
+            print("WARNING: LLM returned empty response for evaluation")
+            raise ValueError("Empty response from LLM")
             
-            if not content or not content.strip():
-                print("WARNING: LLM returned empty response for evaluation")
-                raise ValueError("Empty response from LLM")
-                
-            return _clean_json_response(content)
-        except Exception as e:
-            print(f"Error in evaluate_full_interview (Attempt {attempt+1}): {e}")
-            if attempt < 2:
-                time.sleep(1)
-            else:
-                print("Max attempts reached. Returning FALLBACK_EVALUATION")
-                return FALLBACK_EVALUATION
+        return _clean_json_response(content)
+    except Exception as e:
+        print(f"Error in evaluate_full_interview: {e}")
+        return FALLBACK_EVALUATION

@@ -132,6 +132,11 @@ class QuizSubmitAnswerRequest(BaseModel):
     user_answer: str
     time_taken_seconds: int
     language: Optional[str] = None
+
+
+class SubjectQuizRequest(BaseModel):
+    job_title: str
+    subjects: List[str]
     
 class TailorForJDRequest(BaseModel):
     job_description: str
@@ -156,4 +161,24 @@ class ATSCheckResponse(BaseModel):
     overall_pass: bool
     suggestions: List[str]
     created_at: datetime
+
+
+class QuizAnswerItem(BaseModel):
+    question_id: int
+    user_answer: str
+    time_taken_seconds: int
+
+class QuizSubmitBatchRequest(BaseModel):
+    answers: List[QuizAnswerItem]
+
+class QuizGradedItem(BaseModel):
+    question_id: int
+    is_correct: bool
+    correct_answer: str
+    explanation: str
+    user_answer: str
+    time_taken_seconds: int
+
+class QuizSubmitBatchResponse(BaseModel):
+    results: List[QuizGradedItem]
 

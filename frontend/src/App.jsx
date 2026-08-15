@@ -7,6 +7,7 @@ import TailorPage from './pages/TailorPage';
 import Dashboard from './pages/Dashboard';
 import Home from './pages/Home';
 import ConversationalInterview from './pages/Interview';
+import InterviewPrep from './pages/InterviewPrep';
 import InterviewReview from './pages/InterviewReview';
 import Login from './pages/Login';
 import Register from './pages/Register';
@@ -16,6 +17,7 @@ import Leaderboard from './pages/Leaderboard';
 import ResumeHistory from './pages/ResumeHistory';
 import AdminDashboard from './pages/AdminDashboard';
 import Settings from './pages/Settings';
+import ErrorBoundary from './components/ErrorBoundary';
 import { DraftProvider, useDraft } from './context/DraftContext';
 import { setClientRedirectHandler } from './api/client';
 import { useEffect } from 'react';
@@ -67,10 +69,10 @@ function App() {
             <div className="max-w-5xl mx-auto flex flex-wrap items-center gap-6 justify-between">
               <div className="flex items-center gap-8">
                 <h1 className="text-xl font-bold text-blue-600 dark:text-blue-400">ResumeAI</h1>
-                <ToolsMenu />
                 {token && (
                   <>
-                    <a href={latestSessionId ? `/quiz/${latestSessionId}` : '/quiz'} className="text-sm text-gray-600 dark:text-gray-300 hover:text-blue-600 dark:hover:text-blue-400 focus:outline-none focus:ring-2 focus:ring-blue-500 rounded px-1">Quiz</a>
+                    <ToolsMenu />
+                    <a href="/quiz" className="text-sm text-gray-600 dark:text-gray-300 hover:text-blue-600 dark:hover:text-blue-400 focus:outline-none focus:ring-2 focus:ring-blue-500 rounded px-1">Quiz</a>
                     <a href="/leaderboard" className="text-sm text-gray-600 dark:text-gray-300 hover:text-blue-600 dark:hover:text-blue-400 focus:outline-none focus:ring-2 focus:ring-blue-500 rounded px-1">Leaderboard</a>
                     {isAdmin && <a href="/admin" className="text-sm text-red-600 dark:text-red-400 font-semibold hover:text-red-700 dark:hover:text-red-300 focus:outline-none focus:ring-2 focus:ring-red-500 rounded px-1">Admin</a>}
                   </>
@@ -113,22 +115,25 @@ function App() {
           </nav>
           {/* Pages */}
           <main className="max-w-7xl mx-auto px-6 py-8">
-            <Routes>
-              <Route path="/" element={<RequireAuth><Home /></RequireAuth>} />
-              <Route path="/upload" element={<RequireAuth><Upload /></RequireAuth>} />
-              <Route path="/tailor" element={<RequireAuth><TailorPage /></RequireAuth>} />
-              <Route path="/login" element={<Login />} />
-              <Route path="/register" element={<Register />} />
-              <Route path="/dashboard/:sessionId" element={<RequireAuth><Dashboard /></RequireAuth>} />
-              <Route path="/interview/:sessionId" element={<RequireAuth><ConversationalInterview /></RequireAuth>} />
-              <Route path="/interview-review/:sessionId" element={<RequireAuth><InterviewReview /></RequireAuth>} />
-              <Route path="/quiz" element={<RequireAuth><Quiz /></RequireAuth>} />
-              <Route path="/quiz/:sessionId" element={<RequireAuth><Quiz /></RequireAuth>} />
-              <Route path="/leaderboard" element={<RequireAuth><Leaderboard /></RequireAuth>} />
-              <Route path="/history" element={<RequireAuth><ResumeHistory /></RequireAuth>} />
-              <Route path="/admin" element={<RequireAuth><AdminDashboard /></RequireAuth>} />
-              <Route path="/settings" element={<RequireAuth><Settings /></RequireAuth>} />
-            </Routes>
+            <ErrorBoundary>
+              <Routes>
+                <Route path="/" element={<RequireAuth><Home /></RequireAuth>} />
+                <Route path="/upload" element={<RequireAuth><Upload /></RequireAuth>} />
+                <Route path="/tailor" element={<RequireAuth><TailorPage /></RequireAuth>} />
+                <Route path="/interview-prep" element={<RequireAuth><InterviewPrep /></RequireAuth>} />
+                <Route path="/login" element={<Login />} />
+                <Route path="/register" element={<Register />} />
+                <Route path="/dashboard/:sessionId" element={<RequireAuth><Dashboard /></RequireAuth>} />
+                <Route path="/interview/:sessionId" element={<RequireAuth><ConversationalInterview /></RequireAuth>} />
+                <Route path="/interview-review/:sessionId" element={<RequireAuth><InterviewReview /></RequireAuth>} />
+                <Route path="/quiz" element={<RequireAuth><Quiz /></RequireAuth>} />
+                <Route path="/quiz/:sessionId" element={<RequireAuth><Quiz /></RequireAuth>} />
+                <Route path="/leaderboard" element={<RequireAuth><Leaderboard /></RequireAuth>} />
+                <Route path="/history" element={<RequireAuth><ResumeHistory /></RequireAuth>} />
+                <Route path="/admin" element={<RequireAuth><AdminDashboard /></RequireAuth>} />
+                <Route path="/settings" element={<RequireAuth><Settings /></RequireAuth>} />
+              </Routes>
+            </ErrorBoundary>
           </main>
         </div>
       </BrowserRouter>

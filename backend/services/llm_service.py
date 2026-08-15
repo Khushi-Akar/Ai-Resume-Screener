@@ -4,7 +4,9 @@ import time
 import logging
 import openai
 import asyncio
+import httpx
 from fastapi import HTTPException
+from datetime import datetime
 
 from dotenv import load_dotenv
 from openai import OpenAI
@@ -19,10 +21,12 @@ if not API_KEY:
 client = OpenAI(
     base_url="https://openrouter.ai/api/v1",
     api_key=API_KEY,
+    timeout=httpx.Timeout(30.0, connect=8.0, read=25.0, write=10.0),
+    max_retries=0,
 )
 
 from concurrent.futures import ThreadPoolExecutor, TimeoutError as FuturesTimeoutError
-_executor = ThreadPoolExecutor(max_workers=8)
+_executor = ThreadPoolExecutor(max_workers=16)
 
 # Working OpenRouter model
 MODEL = "openrouter/free"
@@ -64,12 +68,19 @@ def _call_openrouter_api(
                 extra_args["max_tokens"] = max_tokens
             if response_format is not None:
                 extra_args["response_format"] = response_format
+
+            q_size = _executor._work_queue.qsize() if hasattr(_executor, "_work_queue") else 0
+            thread_count = len(_executor._threads) if hasattr(_executor, "_threads") else 0
+            logger.info(f"[LLM EXECUTOR] Attempt {attempt+1}/{max_retries} | Active Threads: {thread_count}/16 | Queued: {q_size}")
+
+            req_timeout = httpx.Timeout(timeout=timeout, connect=8.0, read=timeout, write=10.0)
+
             def _execute_api_call():
                 return client.chat.completions.create(
                     model=model or MODEL,
                     messages=messages,
                     temperature=temperature,
-                    timeout=timeout,
+                    timeout=req_timeout,
                     **extra_args
                 )
             future = _executor.submit(_execute_api_call)
@@ -171,12 +182,22 @@ def _call_openrouter_api(
                     
             logger.error(f"OpenRouter APIStatusError (HTTP {se.status_code}): {se.response.text if se.response else se}")
             raise
-        except (asyncio.TimeoutError, TimeoutError, FuturesTimeoutError) as te:
+        except (openai.APIConnectionError, ConnectionError, httpx.ConnectError) as ce:
             if attempt < max_retries - 1:
-                logger.warning(f"OpenRouter hard timeout reached. Retrying request (attempt {attempt + 1})... Error: {te}")
+                logger.warning(f"OpenRouter connection error. Retrying request (attempt {attempt + 1})... Error: {ce}")
                 continue
             else:
-                logger.error(f"OpenRouter hard timeout reached after {max_retries} attempts: {te}")
+                logger.error(f"OpenRouter connection error after {max_retries} attempts: {ce}")
+                raise HTTPException(
+                    status_code=503,
+                    detail="Could not reach the AI service — please check your internet connection and try again"
+                )
+        except (openai.APITimeoutError, httpx.TimeoutException, asyncio.TimeoutError, TimeoutError, FuturesTimeoutError) as te:
+            if attempt < max_retries - 1:
+                logger.warning(f"OpenRouter timeout reached. Retrying request (attempt {attempt + 1})... Error: {te}")
+                continue
+            else:
+                logger.error(f"OpenRouter timeout reached after {max_retries} attempts: {te}")
                 raise HTTPException(
                     status_code=504,
                     detail="The AI service took too long to respond. Please try again."
@@ -208,8 +229,8 @@ def handle_llm_exception(e: Exception):
         )
     elif is_timeout:
         raise HTTPException(
-            status_code=503,
-            detail="Quiz generation is taking too long, please try again"
+            status_code=504,
+            detail="The AI service took too long to respond. Please try again."
         )
     elif isinstance(e, ValueError) and "malformed" in str(e).lower():
         raise HTTPException(
@@ -370,6 +391,8 @@ def score_resume(resume_text: str, job_title: str, job_description: str = "") ->
     print("\n[DIAGNOSTIC] Job context block:\n", job_context)
     print("[DIAGNOSTIC] --------------------------------------------------\n")
 
+    current_date = datetime.now().strftime("%B %d, %Y")
+
     prompt = f"""
 You are an expert ATS (Applicant Tracking System) and career coach.
 
@@ -378,6 +401,7 @@ is given, prioritize its specific requirements. If only a job title is given,
 use your knowledge of what that role typically requires.
 
 RULES:
+- Today's date is {current_date}. Use this to determine if any dates in the resume are genuinely in the future. Do not flag past dates (any date before today) as future dates or instruct the user to correct them.
 - fit_score must be between 0 and 100
 - matched_skills must contain at least 3 items
 - missing_skills must contain at least 3 items
@@ -450,7 +474,8 @@ RESUME:
                 }
             ],
             temperature=0.2,
-            timeout=25.0,
+            timeout=40.0,
+            hard_timeout=50.0,
         )
 
         content = response.choices[0].message.content
@@ -842,6 +867,8 @@ def rewrite_resume_for_ats(
     else:
         job_line += "\n(No job description provided — optimize generally for this role title.)"
 
+    current_date = datetime.now().strftime("%B %d, %Y")
+
     prompt = f"""
 You are an expert resume writer and ATS (Applicant Tracking System) optimization specialist.
 
@@ -862,6 +889,7 @@ SKILLS THE JOB WANTS THAT ARE CURRENTLY MISSING (for awareness only):
 {job_line}
 
 HARD RULES — DO NOT VIOLATE:
+- Today's date is {current_date}. Use this to determine if any dates in the resume are genuinely in the future. Do not flag or treat past dates (any date before today) as future dates.
 - NEVER invent work experience, job titles, companies, employment dates, degrees,
   certifications, or skills the candidate did not already mention in their
   original resume text. This is a real person's job application; fabricated
@@ -880,12 +908,9 @@ HARD RULES — DO NOT VIOLATE:
   no graphics, no icons, no text boxes.
 
 MISTAKE-RESOLUTION CHECK (do this before returning your answer):
-For every entry in MISTAKES TO FIX, go find the flagged quote in your rewritten
-summary/experience/projects bullets. If that exact wording, or something close
-enough that the same problem still exists, is still present — revise it again.
-A mistake is only resolved when the underlying issue (vague phrasing, redundant
-wording, grammar, missing structure, weak framing) is actually gone, not when
-the sentence has merely been touched.
+For every entry in MISTAKES TO FIX, check if the flagged quote or issue is present in ANY of the rewritten fields (including `contact_line`, `summary`, `skills`, `experience`, `projects`, `education`, and `certifications`). If the issue or the exact/similar problematic text is still present, revise it again.
+- A mistake is only resolved when the underlying issue (including vague phrasing, redundant wording, grammar, spelling, missing structure, weak framing, or formatting-category issues like incomplete URLs / missing "https://" prefixes) is actually corrected.
+- Specifically, for formatting issues with links or URLs in the contact line or elsewhere (e.g., missing "https://" prefixes like "github.com/..." or "linkedin.com/..."), you MUST correct them by adding the "https://" prefix (e.g., "https://github.com/..." and "https://linkedin.com/...").
 
 SECTION ORDER:
 Look at the order sections appear in the ORIGINAL RESUME TEXT below (e.g. the
@@ -900,7 +925,7 @@ the original resume. Do not reorder sections to a "standard" template.
 Return exactly this schema:
 {{
   "full_name": "Jane Doe",
-  "contact_line": "jane.doe@email.com | +1 555 123 4567 | linkedin.com/in/janedoe | City, State",
+  "contact_line": "jane.doe@email.com | +1 555 123 4567 | https://linkedin.com/in/janedoe | City, State",
   "section_order": ["summary", "education", "skills", "experience", "projects", "certifications"],
   "summary": "2-3 sentence professional summary tailored to the target role, based only on real experience in the resume.",
   "skills": ["Python", "SQL", "..."],
@@ -999,6 +1024,8 @@ def tailor_resume_for_jd(resume_text: str, job_title: str, job_description: str)
             job_description = ""
             jd_used = False
 
+    current_date = datetime.now().strftime("%B %d, %Y")
+
     prompt = f"""
 You are an expert resume writer helping a candidate tailor their existing resume
 to a SPECIFIC job posting, without inventing anything new.
@@ -1019,6 +1046,7 @@ YOUR TASK:
    in the resume — list these separately, do not add them to the resume itself.
 
 HARD RULES — DO NOT VIOLATE:
+- Today's date is {current_date}. Use this to determine if any dates in the resume are genuinely in the future. Do not flag or treat past dates (any date before today) as future dates.
 - NEVER invent work experience, job titles, companies, employment dates, degrees,
   certifications, or skills not already present in the original resume text.
 - You MAY reorder, rephrase, and re-emphasize real content to mirror the JD's
@@ -1031,7 +1059,7 @@ HARD RULES — DO NOT VIOLATE:
 Return exactly this schema:
 {{
   "full_name": "Jane Doe",
-  "contact_line": "jane.doe@email.com | +1 555 123 4567 | linkedin.com/in/janedoe | City, State",
+  "contact_line": "jane.doe@email.com | +1 555 123 4567 | https://linkedin.com/in/janedoe | City, State",
   "section_order": ["summary", "skills", "experience", "projects", "education", "certifications"],
   "summary": "2-3 sentence summary tailored specifically to this job description, using only real experience.",
   "skills": ["Skill most relevant to this JD first", "..."],
@@ -1064,8 +1092,8 @@ ORIGINAL RESUME TEXT:
         response = _call_openrouter_api(
             messages=[{"role": "user", "content": prompt}],
             temperature=0.2,
-            timeout=30.0,
-            hard_timeout=35.0
+            timeout=55.0,
+            hard_timeout=60.0
         )
         content = response.choices[0].message.content
         result = _clean_json_response(content)

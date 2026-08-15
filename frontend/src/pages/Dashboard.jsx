@@ -365,9 +365,9 @@ export default function Dashboard() {
 
           <div className="flex flex-wrap gap-2">
             {sessionData.matched_skills?.length > 0 ? (
-              sessionData.matched_skills.map((skill) => (
+              sessionData.matched_skills.map((skill, idx) => (
                 <SkillChip
-                  key={skill}
+                  key={`${skill}-${idx}`}
                   skill={skill}
                   type="matched"
                 />
@@ -389,9 +389,9 @@ export default function Dashboard() {
 
           <div className="flex flex-wrap gap-2">
             {sessionData.missing_skills?.length > 0 ? (
-              sessionData.missing_skills.map((skill) => (
+              sessionData.missing_skills.map((skill, idx) => (
                 <SkillChip
-                  key={skill}
+                  key={`${skill}-${idx}`}
                   skill={skill}
                   type="missing"
                 />

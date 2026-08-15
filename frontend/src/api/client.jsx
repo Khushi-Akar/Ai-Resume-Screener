@@ -1,7 +1,7 @@
 import axios from 'axios';
 
 // Base URL of your FastAPI backend
-const API_BASE = 'http://127.0.0.1:8000';
+const API_BASE = import.meta.env.VITE_API_BASE_URL || 'http://127.0.0.1:8000';
 
 const client = axios.create({
   baseURL: API_BASE,
@@ -78,7 +78,10 @@ export const uploadAndScore = async (resumeFile, jobTitle, jobDescription = '', 
 
   const response = await client.post(
     `/api/resume/upload-and-score?generate_questions=${generateQuestions}`,
-    formData
+    formData,
+    {
+      timeout: 60000,
+    }
   );
 
   return response.data;
@@ -86,6 +89,7 @@ export const uploadAndScore = async (resumeFile, jobTitle, jobDescription = '', 
 
 export const uploadAndAtsCheck = async (resumeFile, sessionId = 0) => {
   const formData = new FormData();
+
   formData.append('resume', resumeFile);
 
   const response = await client.post(
@@ -192,6 +196,14 @@ export const getMyStats = async () => {
   return response.data;
 };
 
+export const getSuggestedSubjects = async (jobTitle) => {
+  const response = await client.get('/api/quiz/suggested-subjects', {
+    params: { job_title: jobTitle }
+  });
+  return response.data;
+};
+
+
 export const getResumeHistory = async (userId) => {
   const response = await client.get(`/api/resume/history/${userId}`);
   return response.data;
@@ -234,8 +246,11 @@ export const getInterviewPercentile = async (sessionId) => {
   return response.data;
 };
 
-export const getRoleQuiz = async (sessionId) => {
-  const response = await client.get(`/api/quiz/role-quiz/${sessionId}`, {
+export const createSubjectQuiz = async (jobTitle, subjects) => {
+  const response = await client.post('/api/quiz/subject-quiz', {
+    job_title: jobTitle,
+    subjects: subjects,
+  }, {
     timeout: 160000,
   });
   return response.data;
@@ -251,6 +266,11 @@ export const submitQuizAnswerDetailed = async (questionId, userAnswer, timeTaken
     payload.language = language;
   }
   const response = await client.post('/api/quiz/submit-answer', payload);
+  return response.data;
+};
+
+export const submitQuizBatch = async (answers) => {
+  const response = await client.post('/api/quiz/submit-batch', { answers });
   return response.data;
 };
 
@@ -294,17 +314,24 @@ export const downloadFixedResume = async (sessionId) => {
 // ====================
 
 export const startConversation = async (sessionId, signal) => {
-  const response = await client.post(`/api/conversation/start/${sessionId}`, null, { signal });
+  const response = await client.post(`/api/conversation/start/${sessionId}`, null, {
+    signal,
+    timeout: 70000,
+  });
   return response.data;
 };
 
 export const respondToConversation = async (sessionId, answer) => {
-  const response = await client.post(`/api/conversation/respond/${sessionId}`, { answer });
+  const response = await client.post(`/api/conversation/respond/${sessionId}`, { answer }, {
+    timeout: 70000,
+  });
   return response.data;
 };
 
 export const evaluateConversation = async (sessionId) => {
-  const response = await client.post(`/api/conversation/evaluate/${sessionId}`);
+  const response = await client.post(`/api/conversation/evaluate/${sessionId}`, null, {
+    timeout: 80000,
+  });
   return response.data;
 };
 export const tailorForJD = async (sessionId, jobDescription, jobTitle = null) => {
@@ -312,7 +339,7 @@ export const tailorForJD = async (sessionId, jobDescription, jobTitle = null) =>
     job_description: jobDescription,
     job_title: jobTitle,
   }, {
-    timeout: 65000,
+    timeout: 70000,
   });
   return response.data;
 };

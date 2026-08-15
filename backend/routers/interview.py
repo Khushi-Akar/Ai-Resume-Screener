@@ -281,30 +281,4 @@ def get_interview_percentile(
         "total_compared": total_compared,
         "comparison_sentence": f"Your answers scored higher than {percentile}% of candidates."
     }
-
-
-@router.post("/transcribe")
-async def transcribe_audio(file: UploadFile = File(...)):
-    """
-    Transcribe uploaded audio file using OpenRouter's audio transcription (Whisper).
-    """
-    try:
-        content = await file.read()
-        
-        from io import BytesIO
-        audio_file = BytesIO(content)
-        audio_file.name = file.filename or "audio.webm"
-        
-        from services.llm_service import client
-        
-        transcription = client.audio.transcriptions.create(
-            model="openai/whisper-large-v3",
-            file=audio_file
-        )
-        
-        transcript = transcription.text
-        return {"transcript": transcript}
-        
-    except Exception as e:
-        print("AUDIO TRANSCRIPTION ERROR:", e)
-        return {"transcript": "", "error": f"transcription failed: {str(e)}"}
+

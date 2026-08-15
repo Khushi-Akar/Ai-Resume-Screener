@@ -18,7 +18,8 @@ from models.schemas import ScoreResponse, SessionHistoryItem, ATSCheckResponse
 
 from services.pdf_parser import (
     extract_text_from_pdf,
-    validate_pdf
+    validate_pdf,
+    PasswordProtectedPDFError
 )
 
 from services.llm_service import (
@@ -70,12 +71,19 @@ def upload_and_score(
     resume.file.seek(0)
     file_bytes = resume.file.read()
     print(f"[DEBUG] upload_and_score: len(file_bytes) = {len(file_bytes) if file_bytes is not None else 'None'}")
+    print(f"[DEBUG] upload_and_score: first 8 bytes = {file_bytes[:8]}")
 
     # Validate PDF
-    if not validate_pdf(file_bytes):
+    try:
+        if not validate_pdf(file_bytes):
+            raise HTTPException(
+                status_code=400,
+                detail="Invalid PDF file"
+            )
+    except PasswordProtectedPDFError as e:
         raise HTTPException(
             status_code=400,
-            detail="Invalid PDF file"
+            detail="This PDF is password-protected"
         )
 
     # Extract text
@@ -226,12 +234,22 @@ def run_ats_check(
     Runs rule-based parseability check.
     Saves results to the database.
     """
+    resume.file.seek(0)
     file_bytes = resume.file.read()
+    print(f"[DEBUG] run_ats_check: len(file_bytes) = {len(file_bytes) if file_bytes is not None else 'None'}")
+    print(f"[DEBUG] run_ats_check: first 8 bytes = {file_bytes[:8]}")
 
-    if not validate_pdf(file_bytes):
+    # Validate PDF
+    try:
+        if not validate_pdf(file_bytes):
+            raise HTTPException(
+                status_code=400,
+                detail="Invalid PDF file"
+            )
+    except PasswordProtectedPDFError as e:
         raise HTTPException(
             status_code=400,
-            detail="Invalid PDF file"
+            detail="This PDF is password-protected"
         )
 
     resume_text = extract_text_from_pdf(file_bytes)

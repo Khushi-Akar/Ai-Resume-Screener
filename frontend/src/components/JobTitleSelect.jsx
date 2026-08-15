@@ -171,7 +171,7 @@ function getVisibleItems(q, expDomain) {
   return visible;
 }
 
-export default function JobTitleSelect({ value, onChange, required = true, error }) {
+export default function JobTitleSelect({ value, onChange, required = true, error, label = "Job Title" }) {
   const [prevValue, setPrevValue] = useState(value);
   const [query, setQuery] = useState(value || "");
   const [open, setOpen] = useState(false);
@@ -282,7 +282,7 @@ export default function JobTitleSelect({ value, onChange, required = true, error
   return (
     <div ref={wrapperRef} className="relative">
       <label className="block font-semibold text-gray-900 dark:text-white mb-2">
-        Job Title {required && <span className="text-red-500">*</span>}
+        {label} {required && <span className="text-red-500">*</span>}
       </label>
       <input
         type="text"

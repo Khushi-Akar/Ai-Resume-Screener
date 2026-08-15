@@ -2,16 +2,42 @@
  * ConversationalInterview.jsx
  * Replace: frontend/src/pages/Interview.jsx
  *
- * A text-only conversational interview — AI shows the question,
- * you type the answer. Camera stays on for proctoring.
+ * A voice-driven conversational interview — AI speaks the question,
+ * you speak your answer. Camera stays on for proctoring.
+ * Uses Web Speech API for real-time live transcription and TTS.
  * Uses the /api/conversation/* endpoints.
  */
 
 import { useState, useEffect, useRef, useCallback } from 'react';
 import { useParams, useNavigate } from 'react-router-dom';
 import CameraGate from '../components/CameraGate';
-
 import { startConversation, respondToConversation, evaluateConversation } from '../api/client';
+
+import {
+  ThumbsUp,
+  ThumbsDown,
+  AlertCircle,
+  Loader2,
+  Mic,
+  Code,
+  MessageCircle,
+  Cpu,
+  Briefcase,
+  Users,
+  TrendingUp,
+  CheckCircle2,
+  RotateCcw,
+  Home,
+  LayoutDashboard,
+  MessageSquareQuote,
+  ShieldCheck,
+  Sparkles,
+  ArrowUpRight,
+  XCircle,
+  Check,
+  AlertTriangle,
+  Award,
+} from 'lucide-react';
 
 // ── Constants ────────────────────────────────────────────────────────────────
 const PHASE = {
@@ -22,6 +48,10 @@ const PHASE = {
   EVALUATING:   'evaluating',    // generating final report
   DONE:         'done',
 };
+
+// ── Shared Voice & Pause Constants ──────────────────────────────────────────
+const SILENCE_SUBMIT_DELAY_MS = 2500; // 2.5s sustained silence after user speaks to auto-submit response
+const MAX_VOICE_RECONNECT_RETRIES = 3; // Max silent reconnect attempts for speech recognition errors
 
 // ── Typewriter ────────────────────────────────────────────────────────────────
 function TypewriterText({ text, onDone, speed = 25 }) {
@@ -34,9 +64,7 @@ function TypewriterText({ text, onDone, speed = 25 }) {
   }, [onDone]);
 
   useEffect(() => {
-    console.log('[DEBUG FRONTEND] TypewriterText useEffect run - text:', text);
     if (!text) {
-      console.log('[DEBUG FRONTEND] TypewriterText no text, calling onDone');
       setShown('');
       onDoneRef.current?.();
       return;
@@ -48,14 +76,12 @@ function TypewriterText({ text, onDone, speed = 25 }) {
       idx++;
       setShown(text.slice(0, idx));
       if (idx >= text.length) {
-        console.log('[DEBUG FRONTEND] TypewriterText typing complete, calling onDone');
         clearInterval(interval);
         onDoneRef.current?.();
       }
     }, speed);
 
     return () => {
-      console.log('[DEBUG FRONTEND] TypewriterText useEffect cleanup');
       clearInterval(interval);
     };
   }, [text, speed]);
@@ -75,8 +101,17 @@ function TypewriterText({ text, onDone, speed = 25 }) {
 // ── Countdown ────────────────────────────────────────────────────────────────
 function Countdown({ onDone }) {
   const [n, setN] = useState(3);
+  const hasFiredRef = useRef(false);
+
   useEffect(() => {
-    if (n <= 0) { onDone(); return; }
+    if (n <= 0) {
+      if (!hasFiredRef.current) {
+        hasFiredRef.current = true;
+        console.log('[COUNTDOWN DEBUG] Countdown reached 0 -> triggering onDone exactly once');
+        onDone();
+      }
+      return;
+    }
     const t = setTimeout(() => setN(x => x - 1), 1000);
     return () => clearTimeout(t);
   }, [n, onDone]);
@@ -88,175 +123,631 @@ function Countdown({ onDone }) {
         {n > 0 ? n : 'Go!'}
       </div>
       <p style={{ color: 'rgba(255,255,255,0.4)', fontSize: 15, marginTop: 18 }}>
-        {n > 0 ? 'Interview starting...' : 'Good luck — type clearly!'}
+        {n > 0 ? 'Interview starting...' : 'Good luck — speak clearly!'}
       </p>
     </div>
   );
 }
 
+// ── Circular Score Ring Gauge ────────────────────────────────────────────────
+function ScoreRingHero({ value, size = 96 }) {
+  const normalized = Math.max(0, Math.min(10, Number(value) || 0));
+  const pct = (normalized / 10) * 100;
+  const stroke = 8;
+  const r = (size - stroke) / 2;
+  const c = 2 * Math.PI * r;
+  const offset = c - (pct / 100) * c;
+  
+  // Tiers per approved spec: emerald for >=7, amber for 5-6.9, red/rose for <5
+  const color = normalized >= 7 ? '#10B981' : normalized >= 5 ? '#F59E0B' : '#EF4444';
+  const textColor = normalized >= 7
+    ? 'text-emerald-600 dark:text-emerald-400'
+    : normalized >= 5
+    ? 'text-amber-600 dark:text-amber-400'
+    : 'text-rose-600 dark:text-rose-400';
+
+  return (
+    <div className="relative flex items-center justify-center flex-shrink-0" style={{ width: size, height: size }}>
+      <svg width={size} height={size} className="transform -rotate-90">
+        <circle
+          cx={size / 2}
+          cy={size / 2}
+          r={r}
+          className="text-gray-200 dark:text-gray-700"
+          strokeWidth={stroke}
+          stroke="currentColor"
+          fill="none"
+        />
+        <circle
+          cx={size / 2}
+          cy={size / 2}
+          r={r}
+          stroke={color}
+          strokeWidth={stroke}
+          fill="none"
+          strokeDasharray={c}
+          strokeDashoffset={offset}
+          strokeLinecap="round"
+          className="transition-all duration-700 ease-out"
+        />
+      </svg>
+      <div className="absolute inset-0 flex flex-col items-center justify-center text-center">
+        <span className={`text-2xl font-extrabold leading-none tracking-tight ${textColor}`}>
+          {typeof value === 'number' ? (value % 1 === 0 ? value : value.toFixed(1)) : (value || '0')}
+        </span>
+        <span className="text-[10px] font-bold text-gray-500 dark:text-gray-400 uppercase tracking-wider mt-0.5">
+          / 10
+        </span>
+      </div>
+    </div>
+  );
+}
+
+// ── Mock Evaluation Generator for Testing & Previews ─────────────────────────
+function getMockEvaluation(scoreParam) {
+  const score = scoreParam !== null && !isNaN(parseFloat(scoreParam)) ? parseFloat(scoreParam) : 2.0;
+  
+  if (score >= 7) {
+    return {
+      session_id: 49,
+      evaluation: {
+        overall_score: score,
+        hire_recommendation: score >= 8.5 ? 'Strong Yes' : 'Yes',
+        summary: 'The candidate demonstrated exceptional technical depth across system architecture, practical design trade-offs, and clear STAR-method communication with quantified past engineering impact.',
+        dimension_scores: {
+          technical_knowledge: Math.min(10, score + 0.5),
+          communication: score,
+          problem_solving: Math.min(10, score + 0.2),
+          experience_relevance: score,
+          behavioural_fit: Math.min(10, score + 0.4),
+          confidence: Math.max(0, score - 0.2),
+        },
+        strengths: [
+          'Demonstrated deep architectural understanding of distributed microservices and asynchronous message queues.',
+          'Articulated concrete performance metrics and trade-offs made in previous high-throughput production systems.',
+          'Maintained exceptional clarity, professional tone, and structured STAR storytelling throughout behavioral questions.'
+        ],
+        improvements: [
+          'Could dive deeper into specific telemetry and distributed tracing configurations when discussing incident debugging.',
+          'Consider detailing cross-functional alignment strategies when managing non-technical stakeholder expectations.'
+        ],
+        notable_moments: [
+          {
+            moment: 'We decomposed the monolith into event-driven services, reducing end-to-end latency by 42%.',
+            assessment: 'High-signal response showing quantitative business impact and sound architectural reasoning.'
+          },
+          {
+            moment: 'When requirements shifted late in the sprint, I organized an impact matrix to re-prioritize with product managers.',
+            assessment: 'Demonstrated proactive leadership and pragmatic conflict resolution.'
+          }
+        ],
+        topics_covered: [
+          'Distributed System Architecture & Caching',
+          'Database Sharding & Query Optimization',
+          'STAR Behavioral Problem Resolution',
+          'CI/CD Pipeline Automation'
+        ],
+        topics_missed: [
+          'Edge Computing & CDN Failover Policies'
+        ],
+        detailed_feedback: 'The candidate provided articulate, thorough, and technically precise answers across all core competencies. Their hands-on experience and structured communication make them a standout candidate for senior engineering roles.'
+      }
+    };
+  } else if (score >= 5) {
+    return {
+      session_id: 49,
+      evaluation: {
+        overall_score: score,
+        hire_recommendation: 'Maybe',
+        summary: 'The candidate demonstrated foundational competence in core areas but lacked depth when probed on edge cases, failure scenarios, and scalability considerations.',
+        dimension_scores: {
+          technical_knowledge: score,
+          communication: Math.min(10, score + 0.5),
+          problem_solving: Math.max(0, score - 0.5),
+          experience_relevance: score,
+          behavioural_fit: Math.min(10, score + 0.2),
+          confidence: Math.max(0, score - 0.3),
+        },
+        strengths: [
+          'Good high-level understanding of standard web frameworks and relational database design.',
+          'Polite and collaborative conversational tone throughout all interview questions.'
+        ],
+        improvements: [
+          'Elaborate more deeply on system failure recovery and disaster mitigation scenarios.',
+          'Provide more quantified results and metrics rather than general high-level statements.'
+        ],
+        notable_moments: [
+          {
+            moment: 'We used Redis caching to help reduce database load when traffic surged.',
+            assessment: 'Showed correct architectural instinct though lacked specific eviction policy details.'
+          },
+          {
+            moment: 'I prefer to work independently before bringing team members into code reviews.',
+            assessment: 'Good initiative but should emphasize earlier peer collaboration.'
+          }
+        ],
+        topics_covered: [
+          'REST API Design & Authentication',
+          'Basic Database Schema Modeling',
+          'Teamwork & Collaboration'
+        ],
+        topics_missed: [
+          'Distributed Lock Management',
+          'High Availability & Disaster Recovery'
+        ],
+        detailed_feedback: 'A solid candidate with good fundamental skills. With further exposure to large-scale distributed architectures and complex systems debugging, they will be well prepared for higher-level responsibilities.'
+      }
+    };
+  } else {
+    return {
+      session_id: 49,
+      evaluation: {
+        overall_score: score,
+        hire_recommendation: score <= 2.5 ? 'No' : 'Strong No',
+        summary: 'The candidate was largely non-responsive throughout the interview, refusing to discuss their background or relevant technical problem-solving experiences. Because core competencies could not be evaluated, hiring cannot be recommended.',
+        dimension_scores: {
+          technical_knowledge: 2.0,
+          communication: 3.0,
+          problem_solving: 1.5,
+          experience_relevance: 2.5,
+          behavioural_fit: 2.0,
+          confidence: 1.0,
+        },
+        strengths: [
+          'Punctual attendance and maintained active camera connection throughout the interview session.',
+          'Acknowledged interviewer prompts and instructions politely.'
+        ],
+        improvements: [
+          'Provide structured STAR-method examples detailing personal contributions in past engineering projects.',
+          'Elaborate on architectural decisions and trade-offs when asked technical system design questions.',
+          'Demonstrate active engagement during behavioral prompts by sharing concrete workplace scenarios.'
+        ],
+        notable_moments: [
+          {
+            moment: 'I would rather not talk about my past company’s stack.',
+            assessment: 'Declined to discuss foundational technical stack experience relevant to the role.'
+          },
+          {
+            moment: 'I am familiar with distributed systems concepts.',
+            assessment: 'Stated high-level familiarity but hesitated when probed on message queuing mechanisms.'
+          }
+        ],
+        topics_covered: [
+          'General Introduction & Background',
+          'High-Level System Architecture'
+        ],
+        topics_missed: [
+          'Database Indexing & Query Optimization',
+          'Concurrency & State Management',
+          'Cross-functional Team Collaboration',
+          'Incident Management & Debugging'
+        ],
+        detailed_feedback: 'The candidate was largely non-responsive throughout the interview, refusing to discuss their background or relevant technical problem-solving experiences. Because core competencies could not be evaluated, hiring cannot be recommended.'
+      }
+    };
+  }
+}
+
 // ── Final Report ──────────────────────────────────────────────────────────────
-function FinalReport({ evaluation, violations, onRestart }) {
+function FinalReport({ evaluation, violations, onRestart, onHome }) {
+  const [activeTab, setActiveTab] = useState('overview'); // 'overview' | 'feedback' | 'coverage'
   const ev = evaluation?.evaluation || {};
   const ds = ev.dimension_scores || {};
+  const overallScore = typeof ev.overall_score === 'number' ? ev.overall_score : parseFloat(ev.overall_score) || 0;
+  const rec = ev.hire_recommendation || 'Maybe';
 
-  const gradeColor = ev.overall_score >= 8 ? '#085041' : ev.overall_score >= 6 ? '#0C447C' : ev.overall_score >= 4 ? '#633806' : '#791F1F';
-  const gradeBg    = ev.overall_score >= 8 ? '#E1F5EE' : ev.overall_score >= 6 ? '#E6F1FB' : ev.overall_score >= 4 ? '#FAEEDA' : '#FCEBEB';
+  const badgeConfig = (() => {
+    const norm = (rec || '').toLowerCase().trim();
+    if (norm.includes('strong yes')) {
+      return {
+        label: 'Strong Yes',
+        icon: CheckCircle2,
+        pillClass: 'bg-emerald-50 dark:bg-emerald-950/50 text-emerald-700 dark:text-emerald-300 border-emerald-300 dark:border-emerald-700',
+      };
+    }
+    if (norm.includes('yes')) {
+      return {
+        label: 'Yes',
+        icon: CheckCircle2,
+        pillClass: 'bg-emerald-50 dark:bg-emerald-950/50 text-emerald-700 dark:text-emerald-300 border-emerald-300 dark:border-emerald-700',
+      };
+    }
+    if (norm.includes('maybe')) {
+      return {
+        label: 'Maybe',
+        icon: AlertCircle,
+        pillClass: 'bg-amber-50 dark:bg-amber-950/50 text-amber-700 dark:text-amber-300 border-amber-300 dark:border-amber-700',
+      };
+    }
+    return {
+      label: rec || 'No',
+      icon: XCircle,
+      pillClass: 'bg-rose-50 dark:bg-rose-950/50 text-rose-700 dark:text-rose-300 border-rose-300 dark:border-rose-700',
+    };
+  })();
 
-  const recColor = {
-    'Strong Yes': '#085041', 'Yes': '#0C447C', 'Maybe': '#633806',
-    'No': '#791F1F', 'Strong No': '#791F1F',
-  }[ev.hire_recommendation] || '#444';
-  const recBg = {
-    'Strong Yes': '#E1F5EE', 'Yes': '#E6F1FB', 'Maybe': '#FAEEDA',
-    'No': '#FCEBEB', 'Strong No': '#FCEBEB',
-  }[ev.hire_recommendation] || '#F5F5F5';
+  const BadgeIcon = badgeConfig.icon;
 
   const dims = [
-    { key: 'technical_knowledge',  label: 'Technical',     icon: 'ti-cpu',      color: '#378ADD' },
-    { key: 'communication',        label: 'Communication', icon: 'ti-message',  color: '#1D9E75' },
-    { key: 'problem_solving',      label: 'Problem Solving',icon: 'ti-puzzle',  color: '#7F77DD' },
-    { key: 'experience_relevance', label: 'Experience',    icon: 'ti-briefcase',color: '#EF9F27' },
-    { key: 'behavioural_fit',      label: 'Behaviour',     icon: 'ti-brain',    color: '#D4537E' },
-    { key: 'confidence',           label: 'Confidence',    icon: 'ti-flame',    color: '#D85A30' },
+    { key: 'technical_knowledge',  label: 'Technical',       icon: Code },
+    { key: 'communication',        label: 'Communication',   icon: MessageCircle },
+    { key: 'problem_solving',      label: 'Problem Solving', icon: Cpu },
+    { key: 'experience_relevance', label: 'Experience',      icon: Briefcase },
+    { key: 'behavioural_fit',      label: 'Behaviour',       icon: Users },
+    { key: 'confidence',           label: 'Confidence',      icon: TrendingUp },
   ];
 
   const integrityScore = Math.max(0, 100 - (violations?.length || 0) * 12);
 
   return (
-    <div style={{ maxWidth: 820, margin: '0 auto', paddingBottom: '3rem' }}>
+    <div className="max-w-5xl mx-auto space-y-4 pb-12 transition-colors duration-200">
 
-      {/* Hero */}
-      <div style={{ background: 'var(--color-background-primary)', border: '0.5px solid var(--color-border-tertiary)', borderRadius: 16, padding: '1.75rem 2rem', marginBottom: 14, display: 'flex', alignItems: 'center', gap: 20 }}>
-        <div style={{ width: 72, height: 72, borderRadius: '50%', background: gradeBg, display: 'flex', alignItems: 'center', justifyContent: 'center', flexShrink: 0 }}>
-          <i className="ti ti-trophy" style={{ fontSize: 30, color: gradeColor }} aria-hidden="true" />
+      {/* ── PERSISTENT HERO HEADER ────────────────────────────────────────── */}
+      <div className="bg-white dark:bg-gray-800 border border-gray-200/90 dark:border-gray-700 rounded-2xl p-6 shadow-sm flex flex-col md:flex-row items-center justify-between gap-6 transition-colors">
+        <div className="flex items-start sm:items-center gap-5 flex-1 min-w-0 w-full">
+          <ScoreRingHero value={overallScore} size={96} />
+          
+          <div className="space-y-1.5 flex-1 min-w-0">
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="text-[11px] font-bold text-amber-700 dark:text-amber-400 uppercase tracking-wider">
+                Interview Complete
+              </span>
+              <span className={`inline-flex items-center gap-1.5 text-xs font-semibold px-3 py-0.5 rounded-full border ${badgeConfig.pillClass}`}>
+                <BadgeIcon className="w-3.5 h-3.5 flex-shrink-0" />
+                Recommendation: {badgeConfig.label}
+              </span>
+            </div>
+            
+            <h2 className="text-base md:text-lg font-bold text-gray-900 dark:text-white leading-snug break-words">
+              {ev.summary || 'Comprehensive Interview Evaluation'}
+            </h2>
+            
+            <p className="text-xs text-gray-600 dark:text-gray-300 font-medium">
+              Evaluated holistically across technical depth, behavioral fit, and communication clarity.
+            </p>
+          </div>
         </div>
-        <div style={{ flex: 1 }}>
-          <div style={{ fontSize: 11, color: 'var(--color-text-secondary)', marginBottom: 4 }}>Interview complete</div>
-          <h2 style={{ fontSize: 22, fontWeight: 500, margin: '0 0 6px', color: 'var(--color-text-primary)' }}>
-            {ev.summary?.slice(0, 80) || 'Interview evaluated'}
-          </h2>
-          <div style={{ display: 'flex', gap: 8 }}>
-            <span style={{ fontSize: 12, fontWeight: 500, padding: '3px 12px', borderRadius: 99, background: recBg, color: recColor }}>
-              Recommendation: {ev.hire_recommendation || '—'}
+
+        {/* Action Buttons */}
+        <div className="flex items-center gap-2.5 w-full md:w-auto justify-end flex-shrink-0">
+          <button
+            onClick={onRestart}
+            className="flex items-center justify-center gap-1.5 px-4 py-2.5 rounded-xl bg-amber-600 hover:bg-amber-700 active:bg-amber-800 text-white font-semibold text-xs shadow-sm transition"
+          >
+            <RotateCcw className="w-3.5 h-3.5" />
+            Practice Again
+          </button>
+          <button
+            onClick={onHome}
+            className="flex items-center justify-center gap-1.5 px-3.5 py-2.5 rounded-xl bg-gray-100 dark:bg-gray-700 hover:bg-gray-200 dark:hover:bg-gray-600 text-gray-700 dark:text-gray-200 font-semibold text-xs transition border border-gray-200 dark:border-gray-600"
+          >
+            <Home className="w-3.5 h-3.5" />
+            Home
+          </button>
+        </div>
+      </div>
+
+      {/* ── SEGMENTED NAVIGATION TABS ─────────────────────────────────────── */}
+      <div className="flex bg-gray-100 dark:bg-gray-800/90 p-1.5 rounded-xl border border-gray-200 dark:border-gray-700 text-xs font-semibold">
+        <button
+          onClick={() => setActiveTab('overview')}
+          className={`flex-1 py-2.5 px-3 rounded-lg flex items-center justify-center gap-2 transition-all ${
+            activeTab === 'overview'
+              ? 'bg-white dark:bg-gray-700 text-gray-900 dark:text-white shadow-sm font-bold'
+              : 'text-gray-600 dark:text-gray-300 hover:text-gray-900 dark:hover:text-white'
+          }`}
+        >
+          <LayoutDashboard className="w-4 h-4" />
+          Overview
+        </button>
+        <button
+          onClick={() => setActiveTab('feedback')}
+          className={`flex-1 py-2.5 px-3 rounded-lg flex items-center justify-center gap-2 transition-all ${
+            activeTab === 'feedback'
+              ? 'bg-white dark:bg-gray-700 text-gray-900 dark:text-white shadow-sm font-bold'
+              : 'text-gray-600 dark:text-gray-300 hover:text-gray-900 dark:hover:text-white'
+          }`}
+        >
+          <MessageSquareQuote className="w-4 h-4" />
+          Detailed Feedback
+          {((ev.strengths?.length || 0) + (ev.improvements?.length || 0) > 0) && (
+            <span className="text-[10px] px-1.5 py-0.5 rounded-full bg-gray-200 dark:bg-gray-600 text-gray-700 dark:text-gray-200 font-bold">
+              {(ev.strengths?.length || 0) + (ev.improvements?.length || 0)}
             </span>
-          </div>
-        </div>
-        <div style={{ textAlign: 'center', flexShrink: 0 }}>
-          <div style={{ fontSize: 48, fontWeight: 600, color: gradeColor, lineHeight: 1 }}>{ev.overall_score || '—'}</div>
-          <div style={{ fontSize: 11, color: 'var(--color-text-secondary)', marginTop: 2 }}>out of 10</div>
-        </div>
+          )}
+        </button>
+        <button
+          onClick={() => setActiveTab('coverage')}
+          className={`flex-1 py-2.5 px-3 rounded-lg flex items-center justify-center gap-2 transition-all ${
+            activeTab === 'coverage'
+              ? 'bg-white dark:bg-gray-700 text-gray-900 dark:text-white shadow-sm font-bold'
+              : 'text-gray-600 dark:text-gray-300 hover:text-gray-900 dark:hover:text-white'
+          }`}
+        >
+          <ShieldCheck className="w-4 h-4" />
+          Coverage & Integrity
+          {violations?.length > 0 && (
+            <span className="text-[10px] px-1.5 py-0.5 rounded-full bg-rose-100 dark:bg-rose-900/60 text-rose-700 dark:text-rose-300 font-bold">
+              {violations.length}
+            </span>
+          )}
+        </button>
       </div>
 
-      {/* Dimension scores */}
-      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(6, 1fr)', gap: 10, marginBottom: 14 }}>
-        {dims.map(d => (
-          <div key={d.key} style={{ background: 'var(--color-background-primary)', border: '0.5px solid var(--color-border-tertiary)', borderRadius: 12, padding: '12px 8px', textAlign: 'center' }}>
-            <i className={`ti ${d.icon}`} style={{ fontSize: 18, color: d.color, display: 'block', marginBottom: 6 }} aria-hidden="true" />
-            <div style={{ fontSize: 22, fontWeight: 600, color: d.color }}>{ds[d.key] ?? '—'}</div>
-            <div style={{ fontSize: 9, color: 'var(--color-text-secondary)', marginTop: 2, lineHeight: 1.4 }}>{d.label}</div>
-            <div style={{ height: 3, background: 'var(--color-background-secondary)', borderRadius: 2, marginTop: 8, overflow: 'hidden' }}>
-              <div style={{ height: '100%', background: d.color, width: `${(ds[d.key] || 0) * 10}%`, borderRadius: 2 }} />
+      {/* ── TAB 1: OVERVIEW ──────────────────────────────────────────────── */}
+      {activeTab === 'overview' && (
+        <div className="space-y-4 animate-in fade-in duration-200">
+          {/* Dimension Scores (6-Card Grid) */}
+          <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-6 gap-3.5">
+            {dims.map(d => {
+              const rawScore = ds[d.key] ?? 0;
+              const numScore = typeof rawScore === 'number' ? rawScore : parseFloat(rawScore) || 0;
+              const clampedScore = Math.max(0, Math.min(10, numScore));
+              const pct = Math.min(100, Math.max(0, (clampedScore / 10) * 100));
+              
+              // Tiers per spec: red < 4, amber 4 - 6.9, emerald 7+
+              const tier = clampedScore >= 7 ? 'emerald' : clampedScore >= 4 ? 'amber' : 'rose';
+              const hexColor = tier === 'emerald' ? '#10B981' : tier === 'amber' ? '#F59E0B' : '#EF4444';
+              const textColor = tier === 'emerald'
+                ? 'text-emerald-600 dark:text-emerald-400'
+                : tier === 'amber'
+                ? 'text-amber-600 dark:text-amber-400'
+                : 'text-rose-600 dark:text-rose-400';
+              const iconBg = tier === 'emerald'
+                ? 'bg-emerald-50 dark:bg-emerald-950/40 text-emerald-600 dark:text-emerald-400'
+                : tier === 'amber'
+                ? 'bg-amber-50 dark:bg-amber-950/40 text-amber-600 dark:text-amber-400'
+                : 'bg-rose-50 dark:bg-rose-950/40 text-rose-600 dark:text-rose-400';
+
+              const DimIcon = d.icon;
+
+              return (
+                <div
+                  key={d.key}
+                  className="bg-white dark:bg-gray-800 border border-gray-200/90 dark:border-gray-700 rounded-xl p-4 flex flex-col justify-between shadow-sm hover:shadow-md transition-all duration-200"
+                >
+                  <div className="flex items-center gap-2 mb-2.5">
+                    <span className={`w-6 h-6 rounded-lg flex items-center justify-center flex-shrink-0 ${iconBg}`}>
+                      <DimIcon className="w-3.5 h-3.5" />
+                    </span>
+                    <span className="text-xs font-semibold text-gray-800 dark:text-gray-200 truncate">
+                      {d.label}
+                    </span>
+                  </div>
+                  
+                  <div className="flex items-baseline justify-between gap-1 mb-2.5">
+                    <span className={`text-2xl font-extrabold ${textColor}`}>
+                      {numScore % 1 === 0 ? numScore : numScore.toFixed(1)}
+                    </span>
+                    <span className="text-[11px] text-gray-500 dark:text-gray-400 font-semibold">/ 10</span>
+                  </div>
+
+                  {/* Prominent Colored Progress Bar */}
+                  <div className="w-full bg-gray-100 dark:bg-gray-700 h-2 rounded-full overflow-hidden">
+                    <div
+                      className="h-full rounded-full transition-all duration-700 ease-out"
+                      style={{
+                        width: `${pct}%`,
+                        backgroundColor: hexColor,
+                      }}
+                    />
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+
+          {/* Assessment & Feedback (2 Columns) */}
+          <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+            <div className="bg-white dark:bg-gray-800 border border-gray-200/90 dark:border-gray-700 rounded-xl p-5 shadow-sm space-y-2.5 transition-colors">
+              <h3 className="text-xs font-bold uppercase tracking-wider text-gray-600 dark:text-gray-300 flex items-center gap-1.5">
+                <Sparkles className="w-4 h-4 text-amber-500 flex-shrink-0" />
+                Overall Assessment
+              </h3>
+              <p className="text-xs md:text-sm text-gray-800 dark:text-gray-200 leading-relaxed font-normal">
+                {ev.summary || 'No summary assessment provided for this session.'}
+              </p>
+            </div>
+
+            <div className="bg-white dark:bg-gray-800 border border-gray-200/90 dark:border-gray-700 rounded-xl p-5 shadow-sm space-y-2.5 transition-colors">
+              <h3 className="text-xs font-bold uppercase tracking-wider text-gray-600 dark:text-gray-300 flex items-center gap-1.5">
+                <Award className="w-4 h-4 text-emerald-500 flex-shrink-0" />
+                Detailed Qualitative Analysis
+              </h3>
+              <p className="text-xs md:text-sm text-gray-800 dark:text-gray-200 leading-relaxed font-normal">
+                {ev.detailed_feedback || 'The candidate demonstrated practical understanding with specific responses. Continue focusing on concrete metrics and structured STAR-method storytelling.'}
+              </p>
             </div>
           </div>
-        ))}
-      </div>
-
-      {/* Summary */}
-      <div style={{ background: 'var(--color-background-primary)', border: '0.5px solid var(--color-border-tertiary)', borderRadius: 12, padding: '1.1rem 1.25rem', marginBottom: 14 }}>
-        <p style={{ fontWeight: 500, fontSize: 13, margin: '0 0 8px' }}>Overall assessment</p>
-        <p style={{ fontSize: 13, color: 'var(--color-text-secondary)', margin: '0 0 12px', lineHeight: 1.7 }}>{ev.summary}</p>
-        {ev.detailed_feedback && (
-          <p style={{ fontSize: 12, color: 'var(--color-text-secondary)', margin: 0, lineHeight: 1.7, borderTop: '0.5px solid var(--color-border-tertiary)', paddingTop: 12 }}>
-            {ev.detailed_feedback}
-          </p>
-        )}
-      </div>
-
-      {/* Strengths + Improvements */}
-      <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 12, marginBottom: 14 }}>
-        <div style={{ background: 'var(--color-background-primary)', border: '0.5px solid var(--color-border-tertiary)', borderRadius: 12, padding: '1rem 1.25rem' }}>
-          <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 12 }}>
-            <div style={{ width: 28, height: 28, borderRadius: '50%', background: '#E1F5EE', display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
-              <i className="ti ti-thumb-up" style={{ fontSize: 14, color: '#0F6E56' }} aria-hidden="true" />
-            </div>
-            <span style={{ fontWeight: 500, fontSize: 13 }}>Strengths</span>
-          </div>
-          {(ev.strengths || []).map((s, i) => (
-            <div key={i} style={{ display: 'flex', gap: 8, marginBottom: 8, fontSize: 12, color: 'var(--color-text-secondary)', lineHeight: 1.55 }}>
-              <i className="ti ti-check" style={{ color: '#1D9E75', flexShrink: 0, marginTop: 1 }} aria-hidden="true" />{s}
-            </div>
-          ))}
-        </div>
-        <div style={{ background: 'var(--color-background-primary)', border: '0.5px solid var(--color-border-tertiary)', borderRadius: 12, padding: '1rem 1.25rem' }}>
-          <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 12 }}>
-            <div style={{ width: 28, height: 28, borderRadius: '50%', background: '#FAEEDA', display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
-              <i className="ti ti-bulb" style={{ fontSize: 14, color: '#854F0B' }} aria-hidden="true" />
-            </div>
-            <span style={{ fontWeight: 500, fontSize: 13 }}>Areas to improve</span>
-          </div>
-          {(ev.improvements || []).map((s, i) => (
-            <div key={i} style={{ display: 'flex', gap: 8, marginBottom: 8, fontSize: 12, color: 'var(--color-text-secondary)', lineHeight: 1.55 }}>
-              <i className="ti ti-arrow-up-right" style={{ color: '#EF9F27', flexShrink: 0, marginTop: 1 }} aria-hidden="true" />{s}
-            </div>
-          ))}
-        </div>
-      </div>
-
-      {/* Notable moments */}
-      {ev.notable_moments?.length > 0 && (
-        <div style={{ background: 'var(--color-background-primary)', border: '0.5px solid var(--color-border-tertiary)', borderRadius: 12, padding: '1rem 1.25rem', marginBottom: 14 }}>
-          <p style={{ fontWeight: 500, fontSize: 13, margin: '0 0 12px' }}>
-            <i className="ti ti-star" style={{ marginRight: 6, color: '#EF9F27' }} aria-hidden="true" />Notable moments
-          </p>
-          {ev.notable_moments.map((m, i) => (
-            <div key={i} style={{ padding: '10px 0', borderBottom: i < ev.notable_moments.length - 1 ? '0.5px solid var(--color-border-tertiary)' : 'none' }}>
-              <p style={{ fontSize: 12, color: 'var(--color-text-primary)', fontStyle: 'italic', margin: '0 0 4px' }}>"{m.moment}"</p>
-              <p style={{ fontSize: 11, color: 'var(--color-text-secondary)', margin: 0 }}>{m.assessment}</p>
-            </div>
-          ))}
         </div>
       )}
 
-      {/* Topics */}
-      {(ev.topics_covered?.length > 0 || ev.topics_missed?.length > 0) && (
-        <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 12, marginBottom: 14 }}>
-          <div style={{ background: '#E1F5EE', borderRadius: 10, padding: '12px 14px' }}>
-            <p style={{ fontSize: 11, fontWeight: 500, color: '#085041', margin: '0 0 8px' }}>Topics covered</p>
-            {(ev.topics_covered || []).map((t, i) => <div key={i} style={{ fontSize: 12, color: '#0F6E56', marginBottom: 3 }}>• {t}</div>)}
+      {/* ── TAB 2: DETAILED FEEDBACK ─────────────────────────────────────── */}
+      {activeTab === 'feedback' && (
+        <div className="space-y-4 animate-in fade-in duration-200">
+          {/* Strengths & Improvements (2 Columns) */}
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+            {/* Strengths Card */}
+            <div className="bg-emerald-50/70 dark:bg-emerald-950/30 border border-emerald-200 dark:border-emerald-800/60 rounded-xl p-5 shadow-sm space-y-3 transition-colors">
+              <div className="flex items-center gap-2">
+                <span className="w-6 h-6 rounded-lg bg-emerald-100 dark:bg-emerald-900/60 flex items-center justify-center text-emerald-700 dark:text-emerald-300">
+                  <Check className="w-3.5 h-3.5" strokeWidth={2.5} />
+                </span>
+                <h3 className="text-xs font-bold uppercase tracking-wider text-emerald-900 dark:text-emerald-200">
+                  Key Strengths
+                </h3>
+              </div>
+              <div className="space-y-2.5">
+                {(ev.strengths || []).length > 0 ? (
+                  ev.strengths.map((s, i) => (
+                    <div key={i} className="flex items-start gap-2.5 p-3 rounded-lg bg-white/80 dark:bg-emerald-900/20 border border-emerald-100 dark:border-emerald-800/40 text-xs md:text-sm text-emerald-950 dark:text-emerald-100 leading-relaxed font-normal shadow-xs">
+                      <span className="text-emerald-600 dark:text-emerald-400 font-bold mt-0.5 flex-shrink-0">✓</span>
+                      <span>{s}</span>
+                    </div>
+                  ))
+                ) : (
+                  <p className="text-xs text-gray-400 italic">No specific strengths recorded.</p>
+                )}
+              </div>
+            </div>
+
+            {/* Areas to Improve Card */}
+            <div className="bg-amber-50/70 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800/60 rounded-xl p-5 shadow-sm space-y-3 transition-colors">
+              <div className="flex items-center gap-2">
+                <span className="w-6 h-6 rounded-lg bg-amber-100 dark:bg-amber-900/60 flex items-center justify-center text-amber-700 dark:text-amber-300">
+                  <ArrowUpRight className="w-3.5 h-3.5" strokeWidth={2.5} />
+                </span>
+                <h3 className="text-xs font-bold uppercase tracking-wider text-amber-900 dark:text-amber-200">
+                  Areas to Improve
+                </h3>
+              </div>
+              <div className="space-y-2.5">
+                {(ev.improvements || []).length > 0 ? (
+                  ev.improvements.map((s, i) => (
+                    <div key={i} className="flex items-start gap-2.5 p-3 rounded-lg bg-white/80 dark:bg-amber-900/20 border border-amber-100 dark:border-amber-800/40 text-xs md:text-sm text-amber-950 dark:text-amber-100 leading-relaxed font-normal shadow-xs">
+                      <span className="text-amber-600 dark:text-amber-400 font-bold mt-0.5 flex-shrink-0">↗</span>
+                      <span>{s}</span>
+                    </div>
+                  ))
+                ) : (
+                  <p className="text-xs text-gray-400 italic">No specific improvement areas noted.</p>
+                )}
+              </div>
+            </div>
           </div>
-          <div style={{ background: '#FAEEDA', borderRadius: 10, padding: '12px 14px' }}>
-            <p style={{ fontSize: 11, fontWeight: 500, color: '#633806', margin: '0 0 8px' }}>Topics not covered</p>
-            {(ev.topics_missed || []).map((t, i) => <div key={i} style={{ fontSize: 12, color: '#854F0B', marginBottom: 3 }}>• {t}</div>)}
+
+          {/* Notable Moments Quote Cards */}
+          {ev.notable_moments?.length > 0 && (
+            <div className="bg-white dark:bg-gray-800 border border-gray-200/90 dark:border-gray-700 rounded-xl p-5 shadow-sm space-y-3.5 transition-colors">
+              <h3 className="text-xs font-bold uppercase tracking-wider text-gray-600 dark:text-gray-300 flex items-center gap-1.5">
+                <MessageSquareQuote className="w-4 h-4 text-indigo-600 dark:text-indigo-400" />
+                Notable Interview Moments
+              </h3>
+
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-3.5">
+                {ev.notable_moments.map((m, i) => {
+                  const assessment = m.assessment || '';
+                  const isPositive = /good|strong|great|positive|impressive|clear|well|effective/i.test(assessment) && !/not good|lacking|poor|unclear|weak/i.test(assessment);
+                  const borderAccent = isPositive ? 'border-l-emerald-500' : 'border-l-amber-500';
+                  const cardBg = isPositive 
+                    ? 'bg-emerald-50/40 dark:bg-emerald-950/20 border-emerald-100 dark:border-emerald-900/30' 
+                    : 'bg-amber-50/40 dark:bg-amber-950/20 border-amber-100 dark:border-amber-900/30';
+                  const tagBg = isPositive
+                    ? 'bg-emerald-100 dark:bg-emerald-900/60 text-emerald-800 dark:text-emerald-200 border border-emerald-200 dark:border-emerald-800'
+                    : 'bg-amber-100 dark:bg-amber-900/60 text-amber-800 dark:text-amber-200 border border-amber-200 dark:border-amber-800';
+                  const tagText = isPositive ? 'Highlighted Strength' : 'Growth Area';
+
+                  return (
+                    <div
+                      key={i}
+                      className={`border border-l-4 ${borderAccent} ${cardBg} rounded-r-xl p-4 space-y-2.5 shadow-xs transition-colors`}
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <span className={`px-2.5 py-0.5 rounded text-[10px] font-bold uppercase tracking-wider ${tagBg}`}>
+                          {tagText}
+                        </span>
+                      </div>
+                      <p className="text-xs md:text-sm font-medium text-gray-900 dark:text-gray-100 italic leading-relaxed">
+                        “{m.moment}”
+                      </p>
+                      <p className="text-xs text-gray-600 dark:text-gray-300 leading-relaxed font-normal">
+                        {assessment}
+                      </p>
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* ── TAB 3: COVERAGE & INTEGRITY ──────────────────────────────────── */}
+      {activeTab === 'coverage' && (
+        <div className="space-y-4 animate-in fade-in duration-200">
+          {/* Topics Covered & Missed (2 Columns) */}
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+            {/* Topics Covered */}
+            <div className="bg-emerald-50/70 dark:bg-emerald-950/30 border border-emerald-200 dark:border-emerald-800/60 rounded-xl p-5 shadow-sm space-y-3 transition-colors">
+              <h3 className="text-xs font-bold uppercase tracking-wider text-emerald-900 dark:text-emerald-200 flex items-center gap-1.5">
+                <CheckCircle2 className="w-4 h-4 text-emerald-600 dark:text-emerald-400" />
+                Topics Covered ({ev.topics_covered?.length || 0})
+              </h3>
+              <div className="space-y-2">
+                {(ev.topics_covered || []).length > 0 ? (
+                  ev.topics_covered.map((t, i) => (
+                    <div key={i} className="flex items-center gap-2.5 p-2.5 rounded-lg bg-white/80 dark:bg-emerald-900/20 border border-emerald-100 dark:border-emerald-800/40 text-xs text-emerald-950 dark:text-emerald-100 font-medium shadow-xs">
+                      <span className="w-2 h-2 rounded-full bg-emerald-500 flex-shrink-0" />
+                      <span>{t}</span>
+                    </div>
+                  ))
+                ) : (
+                  <p className="text-xs text-gray-400 italic">No specific topic list recorded.</p>
+                )}
+              </div>
+            </div>
+
+            {/* Topics Missed */}
+            <div className="bg-rose-50/70 dark:bg-rose-950/30 border border-rose-200 dark:border-rose-800/60 rounded-xl p-5 shadow-sm space-y-3 transition-colors">
+              <h3 className="text-xs font-bold uppercase tracking-wider text-rose-900 dark:text-rose-200 flex items-center gap-1.5">
+                <AlertCircle className="w-4 h-4 text-rose-600 dark:text-rose-400" />
+                Unexplored Competencies ({ev.topics_missed?.length || 0})
+              </h3>
+              <div className="space-y-2">
+                {(ev.topics_missed || []).length > 0 ? (
+                  ev.topics_missed.map((t, i) => (
+                    <div key={i} className="flex items-center gap-2.5 p-2.5 rounded-lg bg-white/80 dark:bg-rose-900/20 border border-rose-100 dark:border-rose-800/40 text-xs text-rose-950 dark:text-rose-100 font-medium shadow-xs">
+                      <span className="w-2 h-2 rounded-full bg-rose-500 flex-shrink-0" />
+                      <span>{t}</span>
+                    </div>
+                  ))
+                ) : (
+                  <p className="text-xs text-gray-400 italic">All target competency topics were addressed.</p>
+                )}
+              </div>
+            </div>
+          </div>
+
+          {/* Session Integrity */}
+          <div className="bg-white dark:bg-gray-800 border border-gray-200/90 dark:border-gray-700 rounded-xl p-5 shadow-sm space-y-3.5 transition-colors">
+            <div className="flex items-center justify-between flex-wrap gap-2">
+              <h3 className="text-xs font-bold uppercase tracking-wider text-gray-600 dark:text-gray-300 flex items-center gap-1.5">
+                <ShieldCheck className="w-4 h-4 text-indigo-600 dark:text-indigo-400" />
+                Proctoring & Session Integrity Audit
+              </h3>
+              <span className={`text-xs font-bold px-3 py-1 rounded-full border ${
+                integrityScore >= 80
+                  ? 'bg-emerald-50 dark:bg-emerald-950/50 text-emerald-700 dark:text-emerald-300 border-emerald-300 dark:border-emerald-700'
+                  : 'bg-rose-50 dark:bg-rose-950/50 text-rose-700 dark:text-rose-300 border-rose-300 dark:border-rose-700'
+              }`}>
+                {integrityScore}% Integrity ({violations?.length || 0} event{violations?.length !== 1 ? 's' : ''})
+              </span>
+            </div>
+
+            {violations?.length === 0 ? (
+              <div className="p-3.5 bg-emerald-50/80 dark:bg-emerald-950/30 border border-emerald-200 dark:border-emerald-800/50 rounded-xl flex items-center gap-2.5 text-xs text-emerald-900 dark:text-emerald-200 font-medium">
+                <CheckCircle2 className="w-4 h-4 text-emerald-600 dark:text-emerald-400 flex-shrink-0" />
+                <span>Clean session — Full camera and browser focus maintained throughout the interview.</span>
+              </div>
+            ) : (
+              <div className="space-y-2">
+                {violations.map((v, i) => (
+                  <div key={i} className="flex items-center justify-between p-3 bg-rose-50/80 dark:bg-rose-950/30 border border-rose-200 dark:border-rose-800/50 rounded-xl text-xs text-rose-900 dark:text-rose-200">
+                    <span className="flex items-center gap-2">
+                      <AlertTriangle className="w-4 h-4 text-rose-500 flex-shrink-0" />
+                      {v.msg || v}
+                    </span>
+                    <span className="text-[10px] text-rose-600 dark:text-rose-400 font-mono font-bold">
+                      {v.time || ''}
+                    </span>
+                  </div>
+                ))}
+              </div>
+            )}
           </div>
         </div>
       )}
 
-      {/* Integrity */}
-      <div style={{ background: 'var(--color-background-primary)', border: '0.5px solid var(--color-border-tertiary)', borderRadius: 12, padding: '1rem 1.25rem', marginBottom: 14 }}>
-        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 10 }}>
-          <p style={{ fontWeight: 500, fontSize: 13, margin: 0 }}>
-            <i className="ti ti-shield-check" style={{ marginRight: 6, color: integrityScore > 70 ? '#1D9E75' : '#E24B4A' }} aria-hidden="true" />
-            Session integrity
-          </p>
-          <span style={{ fontSize: 13, fontWeight: 500, padding: '3px 12px', borderRadius: 99, background: integrityScore > 70 ? '#E1F5EE' : '#FCEBEB', color: integrityScore > 70 ? '#085041' : '#791F1F' }}>
-            {integrityScore}% — {violations?.length || 0} violation{violations?.length !== 1 ? 's' : ''}
-          </span>
-        </div>
-        {violations?.length === 0
-          ? <p style={{ fontSize: 12, color: '#0F6E56', margin: 0 }}><i className="ti ti-circle-check" aria-hidden="true" style={{ marginRight: 4 }} />Clean session — no violations detected</p>
-          : violations?.map((v, i) => (
-            <div key={i} style={{ display: 'flex', gap: 10, background: '#FCEBEB', borderRadius: 8, padding: '7px 10px', marginBottom: 6, fontSize: 12, color: '#791F1F' }}>
-              <i className="ti ti-alert-triangle" aria-hidden="true" />
-              <span style={{ flex: 1 }}>{v.msg || v}</span>
-              <span style={{ fontSize: 10, opacity: 0.7 }}>{v.time || ''}</span>
-            </div>
-          ))
-        }
-      </div>
-
-      <button onClick={onRestart} style={{ width: '100%', background: '#378ADD', color: '#fff', border: 'none', padding: '13px 0', borderRadius: 10, fontSize: 14, fontWeight: 500, cursor: 'pointer' }}>
-        <i className="ti ti-refresh" aria-hidden="true" style={{ marginRight: 6 }} />Practice again
-      </button>
     </div>
   );
 }
@@ -266,25 +757,44 @@ export default function ConversationalInterview() {
   const { sessionId } = useParams();
   const navigate      = useNavigate();
 
-  const [phase, setPhase]               = useState(PHASE.CAMERA_SETUP);
+  // Support direct review / preview modes for testing report score tiers
+  const [phase, setPhase] = useState(() => {
+    const p = new URLSearchParams(window.location.search);
+    if (p.get('preview') === 'report' || p.has('mockReport') || p.has('score') || p.has('testReport')) {
+      return PHASE.DONE;
+    }
+    return PHASE.CAMERA_SETUP;
+  });
+  const [evaluation, setEvaluation] = useState(() => {
+    const p = new URLSearchParams(window.location.search);
+    if (p.get('preview') === 'report' || p.has('mockReport') || p.has('score') || p.has('testReport')) {
+      return getMockEvaluation(p.get('score') || '2.0');
+    }
+    return null;
+  });
   const [currentQ, setCurrentQ]         = useState(null);
   const [typedAnswer, setTypedAnswer]   = useState('');
   const [qNumber, setQNumber]           = useState(0);
+  const [history, setHistory]           = useState([]);
+  const [loaderStepIdx, setLoaderStepIdx] = useState(0);
+  const [error, setError]               = useState('');
 
-  console.log('[DEBUG FRONTEND] ConversationalInterview Render - phase:', phase, 'qNumber:', qNumber, 'currentQ exists:', !!currentQ);
   const [actionLabel, setActionLabel]   = useState('');
-  const [evaluation, setEvaluation]     = useState(null);
   const [violations, setViolations]     = useState([]);
   const [cheatAlert, setCheatAlert]     = useState('');
-  const [error, setError]               = useState('');
-  const [isTyping, setIsTyping]         = useState(false);
+  const videoRef               = useRef(null);
+  const cameraStream           = useRef(null);
+  const pendingStream          = useRef(null);
+  const transcriptContainerRef = useRef(null);
+  const faceCheckRef           = useRef(null);
+  const activeRef              = useRef(false);
 
-  const videoRef        = useRef(null);
-  const cameraStream    = useRef(null);
-  const pendingStream   = useRef(null);
-  const textareaRef     = useRef(null);
-  const faceCheckRef    = useRef(null);
-  const activeRef       = useRef(false);
+  // Auto-scroll transcript container as speech is recognized
+  useEffect(() => {
+    if (transcriptContainerRef.current) {
+      transcriptContainerRef.current.scrollTop = transcriptContainerRef.current.scrollHeight;
+    }
+  }, [typedAnswer]);
 
   // --- Voice Mode State and Refs ---
   const [isSpeaking, setIsSpeaking]     = useState(false);
@@ -297,55 +807,73 @@ export default function ConversationalInterview() {
   const isListeningRef        = useRef(false);
   const isManualStopRef       = useRef(false);
   const speechTimeoutRef      = useRef(null);
+  const ttsSafetyTimeoutRef   = useRef(null);
   const baseTextRef           = useRef('');
   const typedAnswerRef        = useRef(typedAnswer);
+  const silenceTimerRef       = useRef(null);
+  const reconnectAttemptsRef  = useRef(0);
+  const reconnectTimeoutRef   = useRef(null);
+  const voiceErrorTimeoutRef  = useRef(null);
+  const handleSubmitRef       = useRef(null);
+  const conversationStartedRef        = useRef(false);
+  const startConversationCallCountRef = useRef(0);
+  const startListeningCallCountRef    = useRef(0);
 
   // Keep typedAnswerRef updated for use in callbacks
   useEffect(() => {
     typedAnswerRef.current = typedAnswer;
   }, [typedAnswer]);
 
-  // Initialize Speech APIs once on mount
+  // Cleanup speech APIs on unmount
   useEffect(() => {
-    const SpeechRecognition = window.SpeechRecognition || window.webkitSpeechRecognition;
-    if (typeof window !== 'undefined') {
-      if (SpeechRecognition) {
-        const rec = new SpeechRecognition();
-        rec.continuous = true;
-        rec.interimResults = true;
-        rec.lang = 'en-US';
-        recognitionRef.current = rec;
-      }
-      if (window.speechSynthesis) {
-        const u = new SpeechSynthesisUtterance();
-        u.rate = 0.9;
-        u.lang = 'en-US';
-        synthesisUtteranceRef.current = u;
-      }
-    }
-
     return () => {
+      isManualStopRef.current = true;
       if (window.speechSynthesis) {
         window.speechSynthesis.cancel();
       }
       if (recognitionRef.current) {
         try {
+          recognitionRef.current.onend = null;
+          recognitionRef.current.onerror = null;
+          recognitionRef.current.onresult = null;
           recognitionRef.current.abort();
-        } catch (e) {
-          console.error('Error aborting recognition on unmount:', e);
-        }
+        } catch (e) {}
+        recognitionRef.current = null;
       }
       if (speechTimeoutRef.current) {
         clearTimeout(speechTimeoutRef.current);
       }
+      if (ttsSafetyTimeoutRef.current) {
+        clearTimeout(ttsSafetyTimeoutRef.current);
+      }
+      if (silenceTimerRef.current) {
+        clearTimeout(silenceTimerRef.current);
+      }
+      if (reconnectTimeoutRef.current) {
+        clearTimeout(reconnectTimeoutRef.current);
+      }
+      if (voiceErrorTimeoutRef.current) {
+        clearTimeout(voiceErrorTimeoutRef.current);
+      }
     };
   }, []);
 
-
-
-
   const integrityScore = Math.max(0, 100 - violations.length * 12);
   const wordCount = typedAnswer.trim() ? typedAnswer.trim().split(/\s+/).filter(Boolean).length : 0;
+
+  // Cycle loading messages during interview preparation
+  useEffect(() => {
+    let interval;
+    if (phase === PHASE.SUBMITTING && !currentQ) {
+      setLoaderStepIdx(0);
+      interval = setInterval(() => {
+        setLoaderStepIdx(prev => (prev < 5 ? prev + 1 : 0));
+      }, 2500);
+    }
+    return () => {
+      if (interval) clearInterval(interval);
+    };
+  }, [phase, currentQ]);
 
   // ── Tab detection ──────────────────────────────────────────────────────────
   useEffect(() => {
@@ -411,249 +939,63 @@ export default function ConversationalInterview() {
     };
   }, []);
 
-  // Auto focus textarea when phase changes to QUESTION
-  useEffect(() => {
-    if (phase === PHASE.QUESTION) {
-      const timer = setTimeout(() => {
-        if (textareaRef.current) {
-          textareaRef.current.focus();
-        }
-      }, 50);
-      return () => clearTimeout(timer);
-    }
-  }, [phase]);
-
-  // --- Voice Control Helpers ---
-  const startListening = useCallback(() => {
-    const SpeechRecognition = window.SpeechRecognition || window.webkitSpeechRecognition;
-    if (!SpeechRecognition) {
-      setVoiceError('Speech recognition not supported in this browser.');
-      setVoiceStatus('error');
-      return;
-    }
-
-    if (!recognitionRef.current) {
-      const rec = new SpeechRecognition();
-      rec.continuous = true;
-      rec.interimResults = true;
-      rec.lang = 'en-US';
-      recognitionRef.current = rec;
-    }
-
-    if (isListeningRef.current) {
-      console.log('[DEBUG VOICE] Speech recognition is already running.');
-      return;
-    }
-
-    baseTextRef.current = typedAnswerRef.current;
-    const rec = recognitionRef.current;
-
-    rec.onstart = () => {
-      isListeningRef.current = true;
-      setIsListening(true);
-      setVoiceStatus('listening');
-      setVoiceError('');
-    };
-
-    rec.onresult = (event) => {
-      let finalTranscript = '';
-      let interimTranscript = '';
-
-      for (let i = 0; i < event.results.length; ++i) {
-        if (event.results[i].isFinal) {
-          finalTranscript += event.results[i][0].transcript;
-        } else {
-          interimTranscript += event.results[i][0].transcript;
-        }
-      }
-
-      const currentTranscript = finalTranscript || interimTranscript;
-      if (currentTranscript) {
-        const spacing = baseTextRef.current ? ' ' : '';
-        setTypedAnswer(baseTextRef.current + spacing + currentTranscript);
-      }
-    };
-
-    rec.onerror = (event) => {
-      console.error('[DEBUG VOICE] SpeechRecognition error:', event);
-      if (event.error === 'aborted') {
-        return;
-      }
-      setVoiceError('Mic error: ' + (event.error || 'unknown error'));
-      if (event.error === 'not-allowed') {
-        setVoiceError('Mic access denied. Please allow microphone permissions.');
-      }
-      setIsListening(false);
-      isListeningRef.current = false;
-      setVoiceStatus('error');
-    };
-
-    rec.onend = () => {
-      console.log('[DEBUG VOICE] SpeechRecognition onend fired.');
-      isListeningRef.current = false;
-      setIsListening(false);
-      setVoiceStatus(prev => prev === 'error' ? 'error' : 'idle');
-    };
-
-    try {
-      rec.start();
-    } catch (e) {
-      console.error('[DEBUG VOICE] Exception starting recognition:', e);
-      setVoiceError('Failed to start microphone: ' + e.message);
-      setIsListening(false);
-      isListeningRef.current = false;
-      setVoiceStatus('error');
-    }
-  }, []);
-
-  const speakQuestion = useCallback((text) => {
-    if (!text) return;
-
-    if (window.speechSynthesis) {
-      window.speechSynthesis.cancel();
-    }
-
-    if (speechTimeoutRef.current) {
-      clearTimeout(speechTimeoutRef.current);
-      speechTimeoutRef.current = null;
-    }
-
-    if (recognitionRef.current && isListeningRef.current) {
-      try {
-        recognitionRef.current.abort();
-      } catch (e) {
-        console.error('[DEBUG VOICE] Error aborting recognition before synthesis:', e);
-      }
-    }
-
-    isManualStopRef.current = false;
-    setIsSpeaking(true);
-    setVoiceStatus('speaking');
-    setVoiceError('');
-
-    if (window.speechSynthesis) {
-      if (!synthesisUtteranceRef.current) {
-        const u = new SpeechSynthesisUtterance();
-        u.rate = 0.9;
-        u.lang = 'en-US';
-        synthesisUtteranceRef.current = u;
-      }
-
-      const utterance = synthesisUtteranceRef.current;
-      utterance.text = text;
-
-      const voices = window.speechSynthesis.getVoices();
-      const v = voices.find(x => x.lang.startsWith('en')) || voices[0];
-      if (v) utterance.voice = v;
-
-      utterance.onstart = () => {
-        setIsSpeaking(true);
-        setVoiceStatus('speaking');
-      };
-
-      utterance.onend = () => {
-        console.log('[DEBUG VOICE] SpeechSynthesisUtterance onend fired.');
-        setIsSpeaking(false);
-        setVoiceStatus('idle');
-
-        if (!isManualStopRef.current) {
-          speechTimeoutRef.current = setTimeout(() => {
-            startListening();
-          }, 400);
-        }
-      };
-
-      utterance.onerror = (event) => {
-        console.error('[DEBUG VOICE] SpeechSynthesisUtterance error:', event);
-        setIsSpeaking(false);
-        setVoiceStatus('error');
-        setVoiceError('Speech synthesis failed: ' + (event.error || 'unknown error'));
-      };
-
-      window.speechSynthesis.speak(utterance);
-    } else {
-      setVoiceError('Speech synthesis not supported in this browser.');
-      setVoiceStatus('error');
-    }
-  }, [startListening]);
-
-  // Auto-play when question changes
-  useEffect(() => {
-    if (phase === PHASE.QUESTION && currentQ?.question) {
-      speakQuestion(currentQ.question);
-    }
-    return () => {
-      if (speechTimeoutRef.current) {
-        clearTimeout(speechTimeoutRef.current);
-      }
-      if (window.speechSynthesis) {
-        window.speechSynthesis.cancel();
-      }
-    };
-  }, [currentQ?.question, phase, speakQuestion]);
-
-  const handleStopAll = useCallback(() => {
-    isManualStopRef.current = true;
-    if (speechTimeoutRef.current) {
-      clearTimeout(speechTimeoutRef.current);
-      speechTimeoutRef.current = null;
-    }
-    if (window.speechSynthesis) {
-      window.speechSynthesis.cancel();
-    }
-    setIsSpeaking(false);
-
-    if (recognitionRef.current && isListeningRef.current) {
-      try {
-        recognitionRef.current.stop();
-      } catch (e) {
-        console.error('[DEBUG VOICE] Error stopping recognition on manual stop:', e);
-      }
-    }
-    setIsListening(false);
-    setVoiceStatus('idle');
-  }, []);
-
+  // ── Callbacks (Strict Dependency Order) ──────────────────────────────────
   const cleanUpAudioAndSpeech = useCallback(() => {
     isManualStopRef.current = true;
+    if (silenceTimerRef.current) {
+      clearTimeout(silenceTimerRef.current);
+      silenceTimerRef.current = null;
+    }
+    if (reconnectTimeoutRef.current) {
+      clearTimeout(reconnectTimeoutRef.current);
+      reconnectTimeoutRef.current = null;
+    }
     if (speechTimeoutRef.current) {
       clearTimeout(speechTimeoutRef.current);
       speechTimeoutRef.current = null;
     }
+    if (ttsSafetyTimeoutRef.current) {
+      clearTimeout(ttsSafetyTimeoutRef.current);
+      ttsSafetyTimeoutRef.current = null;
+    }
     if (window.speechSynthesis) {
       window.speechSynthesis.cancel();
     }
-    if (recognitionRef.current && isListeningRef.current) {
+    if (recognitionRef.current) {
       try {
+        recognitionRef.current.onend = null;
         recognitionRef.current.abort();
-      } catch (e) {
-        console.error('[DEBUG VOICE] Error aborting recognition during cleanup:', e);
-      }
+      } catch (e) {}
+      recognitionRef.current = null;
     }
+    isListeningRef.current = false;
     setIsSpeaking(false);
     setIsListening(false);
     setVoiceStatus('idle');
   }, []);
 
-  const handleSubmit = useCallback(async () => {
-    console.log('[DEBUG FRONTEND] handleSubmit called. typedAnswer:', typedAnswer, 'currentQ:', currentQ);
+  const handleStopAll = useCallback(() => {
     cleanUpAudioAndSpeech();
-    if (!typedAnswer.trim() || !currentQ) {
-      console.warn('[DEBUG FRONTEND] handleSubmit validation failed. typedAnswer empty or currentQ null');
+  }, [cleanUpAudioAndSpeech]);
+
+  const handleSubmit = useCallback(async (customText) => {
+    cleanUpAudioAndSpeech();
+    const answer = (typeof customText === 'string' ? customText : typedAnswerRef.current || typedAnswer).trim();
+    if (!answer || !currentQ) {
+      console.warn('[DEBUG FRONTEND] handleSubmit validation failed. answer empty or currentQ null');
       return;
     }
-    const answer = typedAnswer.trim();
+    setHistory(prev => [...prev, { role: 'candidate', content: answer }]);
     setTypedAnswer('');
+    typedAnswerRef.current = '';
+    baseTextRef.current = '';
     setPhase(PHASE.SUBMITTING);
     setError('');
 
     try {
-      console.log('[DEBUG FRONTEND] Calling respondToConversation...');
       const result = await respondToConversation(sessionId, answer);
-      console.log('[DEBUG FRONTEND] respondToConversation response:', result);
 
       if (result.is_last || result.action === 'CLOSE') {
-        console.log('[DEBUG FRONTEND] Interview is complete. Transitioning to EVALUATING.');
         setPhase(PHASE.EVALUATING);
         try {
           const evalResult = await evaluateConversation(sessionId);
@@ -677,99 +1019,433 @@ export default function ConversationalInterview() {
 
       setCurrentQ(result);
       setQNumber(result.question_number || qNumber + 1);
+      setHistory(prev => [...prev, { role: 'interviewer', content: result.question }]);
       setPhase(PHASE.QUESTION);
-      setTimeout(() => textareaRef.current?.focus(), 150);
     } catch(e) {
       console.error('[DEBUG FRONTEND] handleSubmit exception:', e);
-      setError('Something went wrong. Please try again.');
+      const msg = e.response?.data?.detail || e.message || 'Something went wrong. Please try again.';
+      setError(msg);
       setPhase(PHASE.QUESTION);
     }
   }, [typedAnswer, currentQ, sessionId, qNumber, cleanUpAudioAndSpeech]);
 
-  // ── Skip Question ──────────────────────────────────────────────────────────
-  const handleSkip = useCallback(async () => {
-    console.log('[DEBUG FRONTEND] handleSkip called');
-    cleanUpAudioAndSpeech();
-    setTypedAnswer('');
-    setPhase(PHASE.SUBMITTING);
-    try {
-      console.log('[DEBUG FRONTEND] Calling respondToConversation (skip)...');
-      const result = await respondToConversation(sessionId, "I'd like to skip this question.");
-      console.log('[DEBUG FRONTEND] respondToConversation (skip) response:', result);
-      if (result.is_last || result.action === 'CLOSE') {
-        console.log('[DEBUG FRONTEND] Skip led to complete. Transitioning to EVALUATING.');
-        setPhase(PHASE.EVALUATING);
-        try {
-          const e = await evaluateConversation(sessionId);
-          setEvaluation(e);
-        } catch(e) {
-          console.error('[DEBUG FRONTEND] evaluateConversation (skip) failed:', e);
+  // Keep handleSubmitRef synchronized with current handleSubmit
+  handleSubmitRef.current = handleSubmit;
+  useEffect(() => {
+    handleSubmitRef.current = handleSubmit;
+  }, [handleSubmit]);
+
+  // --- Voice Control Helpers ---
+  const startListening = useCallback(() => {
+    startListeningCallCountRef.current += 1;
+    console.log(`[EXECUTION DEBUG] startListening invoked. Total startListening calls on this mount: ${startListeningCallCountRef.current}`);
+
+    // Clear any pending reconnect or silence timers
+    if (silenceTimerRef.current) {
+      clearTimeout(silenceTimerRef.current);
+      silenceTimerRef.current = null;
+    }
+    if (reconnectTimeoutRef.current) {
+      clearTimeout(reconnectTimeoutRef.current);
+      reconnectTimeoutRef.current = null;
+    }
+
+    const showPassiveVoiceError = (msg, duration = 3500) => {
+      setVoiceError(msg);
+      if (voiceErrorTimeoutRef.current) clearTimeout(voiceErrorTimeoutRef.current);
+      voiceErrorTimeoutRef.current = setTimeout(() => setVoiceError(''), duration);
+    };
+
+    // FIX 4: Cancel any active TTS audio lock before acquiring microphone
+    if (window.speechSynthesis) {
+      window.speechSynthesis.cancel();
+    }
+    if (ttsSafetyTimeoutRef.current) {
+      clearTimeout(ttsSafetyTimeoutRef.current);
+      ttsSafetyTimeoutRef.current = null;
+    }
+    if (speechTimeoutRef.current) {
+      clearTimeout(speechTimeoutRef.current);
+      speechTimeoutRef.current = null;
+    }
+
+    const SpeechRecognition = window.SpeechRecognition || window.webkitSpeechRecognition;
+    if (!SpeechRecognition) {
+      showPassiveVoiceError('Speech recognition not supported in this browser. Please use Google Chrome or Microsoft Edge.', 6000);
+      setVoiceStatus('error');
+      return;
+    }
+
+    // Clean up any lingering previous instance
+    if (recognitionRef.current) {
+      try {
+        recognitionRef.current.onend = null;
+        recognitionRef.current.onerror = null;
+        recognitionRef.current.onresult = null;
+        recognitionRef.current.abort();
+      } catch (e) {}
+      recognitionRef.current = null;
+    }
+
+    isManualStopRef.current = false;
+    baseTextRef.current = typedAnswerRef.current;
+
+    // FIX 1: Fresh SpeechRecognition instance created on every recording session
+    const rec = new SpeechRecognition();
+    rec.continuous = true;
+    rec.interimResults = true;
+    rec.lang = 'en-US';
+    recognitionRef.current = rec;
+
+    rec.onstart = () => {
+      console.log('[SPEECH DEBUG] onstart: SpeechRecognition engine started successfully');
+      isListeningRef.current = true;
+      setIsListening(true);
+      setVoiceStatus('listening');
+      setVoiceError('');
+      reconnectAttemptsRef.current = 0; // Reset retries on successful connect
+    };
+
+    rec.onaudiostart = () => {
+      console.log('[SPEECH DEBUG] onaudiostart: Audio capture hardware started');
+    };
+
+    rec.onsoundstart = () => {
+      console.log('[SPEECH DEBUG] onsoundstart: Sound/audio energy detected');
+    };
+
+    rec.onspeechstart = () => {
+      console.log('[SPEECH DEBUG] onspeechstart: Human speech recognized by engine');
+    };
+
+    rec.onresult = (event) => {
+      console.log('[SPEECH DEBUG] onresult: Event received! Raw results count:', event.results.length, event.results);
+      let finalTranscript = '';
+      let interimTranscript = '';
+
+      for (let i = 0; i < event.results.length; ++i) {
+        if (event.results[i].isFinal) {
+          finalTranscript += event.results[i][0].transcript;
+        } else {
+          interimTranscript += event.results[i][0].transcript;
         }
-        setPhase(PHASE.DONE);
+      }
+
+      const combined = (finalTranscript + (interimTranscript ? (finalTranscript ? ' ' : '') + interimTranscript : '')).trim();
+      console.log('[SPEECH DEBUG] onresult parsed:', { finalTranscript, interimTranscript, combined });
+
+      if (combined) {
+        const spacing = baseTextRef.current ? ' ' : '';
+        const fullAnswer = baseTextRef.current + spacing + combined;
+        setTypedAnswer(fullAnswer);
+        typedAnswerRef.current = fullAnswer;
+
+        // Auto-Submit on Silence: Reset debounce timer on new speech
+        if (silenceTimerRef.current) {
+          clearTimeout(silenceTimerRef.current);
+        }
+        silenceTimerRef.current = setTimeout(() => {
+          const answerToSubmit = (typedAnswerRef.current || '').trim();
+          if (answerToSubmit) {
+            console.log(`[VOICE AUTO-SUBMIT] Sustained silence of ${SILENCE_SUBMIT_DELAY_MS}ms detected. Submitting response automatically.`);
+            if (handleSubmitRef.current) {
+              handleSubmitRef.current(answerToSubmit);
+            } else {
+              handleSubmit(answerToSubmit);
+            }
+          }
+        }, SILENCE_SUBMIT_DELAY_MS);
+      }
+    };
+
+    rec.onspeechend = () => {
+      console.log('[SPEECH DEBUG] onspeechend: Human speech ended');
+    };
+
+    rec.onsoundend = () => {
+      console.log('[SPEECH DEBUG] onsoundend: Sound energy ended');
+    };
+
+    rec.onaudioend = () => {
+      console.log('[SPEECH DEBUG] onaudioend: Audio capture hardware stopped');
+    };
+
+    // FIX 2: Ignore harmless 'no-speech' and 'aborted' without crashing session
+    rec.onerror = (event) => {
+      console.warn('[SPEECH DEBUG] onerror: SpeechRecognition error event:', event.error, event.message, event);
+      if (event.error === 'no-speech' || event.error === 'aborted') {
         return;
       }
-      setCurrentQ(result);
-      setQNumber(result.question_number || qNumber + 1);
-      setPhase(PHASE.QUESTION);
-      setTimeout(() => textareaRef.current?.focus(), 150);
-    } catch(e) {
-      console.error('[DEBUG FRONTEND] handleSkip exception:', e);
-      setPhase(PHASE.QUESTION);
+      isManualStopRef.current = true;
+      isListeningRef.current = false;
+      setIsListening(false);
+
+      if (event.error === 'not-allowed') {
+        showPassiveVoiceError('Microphone permission denied. Please allow microphone access in browser settings.', 5000);
+        setVoiceStatus('error');
+        return;
+      } else if (event.error === 'audio-capture') {
+        showPassiveVoiceError('No microphone detected. Please check your audio device.', 5000);
+        setVoiceStatus('error');
+        return;
+      }
+
+      // Silent Auto-Retry for network or transient speech errors
+      if (reconnectAttemptsRef.current < MAX_VOICE_RECONNECT_RETRIES) {
+        reconnectAttemptsRef.current += 1;
+        showPassiveVoiceError(`Reconnecting speech recognition (attempt ${reconnectAttemptsRef.current}/${MAX_VOICE_RECONNECT_RETRIES})...`, 2500);
+        reconnectTimeoutRef.current = setTimeout(() => {
+          startListening();
+        }, 600);
+      } else {
+        // All retries failed: Fallback to auto-submitting whatever was captured
+        const fallbackAnswer = (typedAnswerRef.current || '').trim();
+        if (fallbackAnswer) {
+          showPassiveVoiceError('Network interrupted: Submitting your spoken response...', 3000);
+          if (handleSubmitRef.current) {
+            handleSubmitRef.current(fallbackAnswer);
+          } else {
+            handleSubmit(fallbackAnswer);
+          }
+        } else {
+          showPassiveVoiceError('Speech recognition connection error. Retrying...', 3500);
+        }
+      }
+      setVoiceStatus('error');
+    };
+
+    // FIX 3: Auto-restart on unexpected onend (silence cutoff) when user hasn't stopped
+    rec.onend = () => {
+      const endType = isManualStopRef.current
+        ? 'manual stop (user stopped/submitted/tts started)'
+        : (recognitionRef.current !== rec)
+        ? 'abort-triggered (replaced by new instance)'
+        : 'natural end (browser silence/timeout cutoff)';
+
+      console.log(`[SPEECH DEBUG] onend: Session ended. Reason: [${endType}]. Active instance match: ${recognitionRef.current === rec}`);
+
+      if (recognitionRef.current !== rec) {
+        return;
+      }
+
+      if (!isManualStopRef.current) {
+        // Natural pause cutoff in browser — seamlessly auto-restart with fresh instance after 300ms cooldown
+        baseTextRef.current = typedAnswerRef.current;
+        if (reconnectTimeoutRef.current) {
+          clearTimeout(reconnectTimeoutRef.current);
+        }
+        reconnectTimeoutRef.current = setTimeout(() => {
+          console.log('[SPEECH DEBUG] onend auto-restart: starting fresh recognition instance after 300ms cooldown');
+          try {
+            startListening();
+          } catch (e) {
+            console.error('[DEBUG VOICE] Failed to auto-restart recognition on natural pause:', e);
+          }
+        }, 300);
+      } else {
+        isListeningRef.current = false;
+        setIsListening(false);
+        setVoiceStatus(prev => prev === 'error' ? 'error' : 'idle');
+      }
+    };
+
+    try {
+      rec.start();
+    } catch (e) {
+      console.error('[DEBUG VOICE] Exception starting fresh recognition instance:', e);
+      showPassiveVoiceError('Failed to start microphone: ' + e.message, 4000);
+      isListeningRef.current = false;
+      setIsListening(false);
+      setVoiceStatus('error');
     }
-  }, [sessionId, qNumber, cleanUpAudioAndSpeech]);
+  }, []);
+
+  // FIX 4: Robust TTS playback with persistent utterance ref and safety timeout
+  const speakQuestion = useCallback((text) => {
+    if (!text) return;
+
+    if (window.speechSynthesis) {
+      window.speechSynthesis.cancel();
+    }
+
+    if (speechTimeoutRef.current) {
+      clearTimeout(speechTimeoutRef.current);
+      speechTimeoutRef.current = null;
+    }
+    if (ttsSafetyTimeoutRef.current) {
+      clearTimeout(ttsSafetyTimeoutRef.current);
+      ttsSafetyTimeoutRef.current = null;
+    }
+
+    if (recognitionRef.current) {
+      try {
+        recognitionRef.current.onend = null;
+        recognitionRef.current.abort();
+      } catch (e) {}
+      recognitionRef.current = null;
+    }
+
+    isManualStopRef.current = false;
+    setIsSpeaking(true);
+    setVoiceStatus('speaking');
+    setVoiceError('');
+
+    if (window.speechSynthesis) {
+      const utterance = new SpeechSynthesisUtterance(text);
+      utterance.rate = 0.9;
+      utterance.lang = 'en-US';
+      synthesisUtteranceRef.current = utterance; // Keep ref to prevent GC before onend
+
+      const voices = window.speechSynthesis.getVoices();
+      const v = voices.find(x => x.lang.startsWith('en')) || voices[0];
+      if (v) utterance.voice = v;
+
+      const finishSpeaking = () => {
+        if (ttsSafetyTimeoutRef.current) {
+          clearTimeout(ttsSafetyTimeoutRef.current);
+          ttsSafetyTimeoutRef.current = null;
+        }
+        setIsSpeaking(false);
+        setVoiceStatus('idle');
+
+        if (!isManualStopRef.current) {
+          speechTimeoutRef.current = setTimeout(() => {
+            startListening();
+          }, 400);
+        }
+      };
+
+      utterance.onstart = () => {
+        setIsSpeaking(true);
+        setVoiceStatus('speaking');
+      };
+
+      utterance.onend = finishSpeaking;
+
+      utterance.onerror = (event) => {
+        console.warn('[DEBUG VOICE] SpeechSynthesisUtterance error:', event);
+        finishSpeaking();
+      };
+
+      // Safety fallback: if onend never fires within timeout, unblock isSpeaking
+      const words = text.split(/\s+/).length;
+      const estimatedMs = Math.max(10000, Math.min(25000, (words / 2) * 1000 + 3000));
+      ttsSafetyTimeoutRef.current = setTimeout(() => {
+        console.warn('[DEBUG VOICE] TTS safety fallback triggered to unblock speaking state.');
+        finishSpeaking();
+      }, estimatedMs);
+
+      window.speechSynthesis.speak(utterance);
+    } else {
+      setVoiceError('Speech synthesis not supported in this browser.');
+      setVoiceStatus('error');
+    }
+  }, [startListening]);
+
+  // Auto-play when question changes
+  useEffect(() => {
+    if (phase === PHASE.QUESTION && currentQ?.question) {
+      speakQuestion(currentQ.question);
+    }
+    return () => {
+      if (speechTimeoutRef.current) {
+        clearTimeout(speechTimeoutRef.current);
+      }
+      if (ttsSafetyTimeoutRef.current) {
+        clearTimeout(ttsSafetyTimeoutRef.current);
+      }
+      if (window.speechSynthesis) {
+        window.speechSynthesis.cancel();
+      }
+    };
+  }, [currentQ?.question, phase, speakQuestion]);
 
   // ── Countdown Done ─────────────────────────────────────────────────────────
   const handleCountdownDone = useCallback(async () => {
-    console.log('[DEBUG FRONTEND] handleCountdownDone called');
-    if (activeRef.current) {
-      console.log('[DEBUG FRONTEND] handleCountdownDone already active, ignoring');
+    startConversationCallCountRef.current += 1;
+    console.log(`[EXECUTION DEBUG] handleCountdownDone invoked. Total calls on this mount: ${startConversationCallCountRef.current}, sessionId: ${sessionId}`);
+
+    if (conversationStartedRef.current) {
+      console.warn(`[INTERVIEW GUARD] startConversation skipped: conversation already started for sessionId: ${sessionId}`);
       return;
     }
+    conversationStartedRef.current = true;
     activeRef.current = true;
     setPhase(PHASE.SUBMITTING);
     setError('');
-    console.log('Countdown done, calling startConversation for session:', sessionId);
 
     const controller = new AbortController();
     const timeout = setTimeout(() => {
-      console.warn('[DEBUG FRONTEND] startConversation request timed out after 30 seconds');
+      console.warn('[DEBUG FRONTEND] startConversation request timed out after 70 seconds');
       controller.abort();
-    }, 30000); // 30 second timeout
+    }, 70000); // 70 second timeout
 
     try {
-      console.log('[DEBUG FRONTEND] Calling startConversation...');
       const result = await startConversation(sessionId, controller.signal);
       clearTimeout(timeout);
-      console.log('Got first question:', result);
 
       if (!result || !result.question) {
         console.warn('[DEBUG FRONTEND] startConversation result invalid or question empty:', result);
         setError('Could not get first question. Please refresh and try again.');
+        conversationStartedRef.current = false;
+        activeRef.current = false;
+        setPhase(PHASE.CAMERA_SETUP);
         return;
       }
       setCurrentQ(result);
       setQNumber(1);
+      setHistory([{ role: 'interviewer', content: result.question }]);
       setTypedAnswer('');
+      typedAnswerRef.current = '';
+      baseTextRef.current = '';
       setPhase(PHASE.QUESTION);
-      setTimeout(() => textareaRef.current?.focus(), 100);
     } catch(e) {
       clearTimeout(timeout);
       console.error('Start conversation failed:', e);
       if (e.name === 'AbortError') {
-        setError('Request timed out after 30 seconds. Check that uvicorn is running and OpenRouter API key is set in .env');
+        setError('Request timed out. Check that uvicorn is running and OpenRouter API key is set in .env');
       } else {
-        setError('Failed to start: ' + (e.message || 'Could not connect. Is uvicorn running on port 8000?'));
+        const detail = e.response?.data?.detail || e.message || 'Could not connect. Is uvicorn running on port 8000?';
+        setError('Failed to start: ' + detail);
       }
+      conversationStartedRef.current = false;
+      activeRef.current = false;
       setPhase(PHASE.CAMERA_SETUP);
     }
   }, [sessionId]);
 
   const handleCameraReady = useCallback((stream) => {
+    if (phase !== PHASE.CAMERA_SETUP) {
+      console.warn(`[CAMERA GATE GUARD] handleCameraReady ignored because phase is already: ${phase}`);
+      return;
+    }
     cameraStream.current = stream;
     pendingStream.current = stream;
+    conversationStartedRef.current = false;
     activeRef.current = false;
     setPhase(PHASE.COUNTDOWN);
-  }, []);
+  }, [phase]);
+
+  const handleRestart = useCallback(() => {
+    cleanUpAudioAndSpeech();
+    setCurrentQ(null);
+    setTypedAnswer('');
+    typedAnswerRef.current = '';
+    baseTextRef.current = '';
+    setQNumber(0);
+    setHistory([]);
+    setLoaderStepIdx(0);
+    setError('');
+    setActionLabel('');
+    setEvaluation(null);
+    setViolations([]);
+    setCheatAlert('');
+    conversationStartedRef.current = false;
+    activeRef.current = false;
+    startConversationCallCountRef.current = 0;
+    startListeningCallCountRef.current = 0;
+    setPhase(PHASE.CAMERA_SETUP);
+  }, [cleanUpAudioAndSpeech]);
 
   // ── Render Gates ───────────────────────────────────────────────────────────
   if (error && phase === PHASE.CAMERA_SETUP) {
@@ -782,7 +1458,7 @@ export default function ConversationalInterview() {
         <p style={{ fontSize: 13, marginBottom: 20, color: '#5C1D1D', lineHeight: 1.5 }}>{error}</p>
         <button 
           onClick={() => { setError(''); setPhase(PHASE.CAMERA_SETUP); }} 
-          style={{ background: '#378ADD', color: '#fff', border: 'none', padding: '10px 20px', borderRadius: 8, cursor: 'pointer', fontSize: 13, fontWeight: 500 }}
+          style={{ background: '#F59E0B', color: '#fff', border: 'none', padding: '10px 20px', borderRadius: 8, cursor: 'pointer', fontSize: 13, fontWeight: 500 }}
         >
           Try Again
         </button>
@@ -791,23 +1467,73 @@ export default function ConversationalInterview() {
   }
 
   if (phase === PHASE.SUBMITTING && !currentQ) {
+    const loaderSteps = [
+      "Reading your resume...",
+      "Analyzing your experience...",
+      "Matching with job qualifications...",
+      "Crafting custom interview questions...",
+      "Initializing proctoring safeguards...",
+      "Finalizing interview setup..."
+    ];
+
     return (
-      <div style={{ textAlign: 'center', padding: '5rem 2rem' }}>
+      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', minHeight: '60vh', width: '100%' }}>
         <style>{`
           @keyframes spin {
             0% { transform: rotate(0deg); }
             100% { transform: rotate(360deg); }
           }
+          @keyframes ping {
+            0% { transform: scale(0.95); opacity: 0.8; }
+            70%, 100% { transform: scale(1.6); opacity: 0; }
+          }
+          @keyframes pulse {
+            0%, 100% { opacity: 1; }
+            50% { opacity: 0.65; }
+          }
         `}</style>
-        <div style={{ width: 64, height: 64, borderRadius: '50%', background: '#EEEDFE', display: 'flex', alignItems: 'center', justifyContent: 'center', margin: '0 auto 16px' }}>
-          <i className="ti ti-loader" style={{ fontSize: 28, color: '#7F77DD', animation: 'spin 1.5s linear infinite' }} aria-hidden="true" />
+        <div style={{
+          background: 'var(--color-background-primary)',
+          border: '0.5px solid var(--color-border-tertiary)',
+          borderRadius: 20,
+          padding: '48px 40px',
+          maxWidth: '480px',
+          width: '100%',
+          textAlign: 'center',
+          boxShadow: '0 20px 50px rgba(0,0,0,0.05)'
+        }}>
+          <div style={{ display: 'flex', justifyContent: 'center', marginBottom: 24 }}>
+            <div style={{ position: 'relative', width: 80, height: 80, display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
+              <div style={{ position: 'absolute', inset: 0, borderRadius: '50%', background: 'rgba(245, 158, 11, 0.12)', animation: 'ping 1.5s infinite' }} />
+              <div style={{ position: 'relative', zIndex: 10, background: '#FEF3E2', padding: 18, borderRadius: 16, border: '0.5px solid rgba(245, 158, 11, 0.25)', color: '#F59E0B' }}>
+                <Loader2 style={{ animation: 'spin 1.2s linear infinite' }} size={36} />
+              </div>
+            </div>
+          </div>
+
+          <h3 style={{ fontSize: 18, fontWeight: 650, margin: '0 0 6px', color: 'var(--color-text-primary)', tracking: '-0.01em' }}>
+            Preparing your interview...
+          </h3>
+          <p style={{ fontSize: 13, color: 'var(--color-text-secondary)', lineHeight: 1.6, marginBottom: 24 }}>
+            AI is analyzing your resume and generating custom questions. This takes about 15 seconds.
+          </p>
+
+          <div style={{ width: '100%', background: 'var(--color-background-secondary)', height: 6, borderRadius: 99, overflow: 'hidden', marginBottom: 20, position: 'relative' }}>
+            <div
+              style={{
+                background: '#F59E0B',
+                height: '100%',
+                borderRadius: 99,
+                transition: 'width 1s ease-out',
+                width: `${((loaderStepIdx + 1) / loaderSteps.length) * 100}%`
+              }}
+            />
+          </div>
+
+          <div style={{ fontSize: 12, fontWeight: 600, textTransform: 'uppercase', letterSpacing: '0.05em', color: '#D97706', animation: 'pulse 1.5s infinite' }}>
+            {loaderSteps[loaderStepIdx] || "Processing..."}
+          </div>
         </div>
-        <h3 style={{ fontSize: 18, fontWeight: 500, margin: '0 0 8px', color: 'var(--color-text-primary)' }}>
-          Preparing your interview...
-        </h3>
-        <p style={{ fontSize: 13, color: 'var(--color-text-secondary)' }}>
-          AI is analyzing your resume and generating custom questions.
-        </p>
       </div>
     );
   }
@@ -823,8 +1549,8 @@ export default function ConversationalInterview() {
   if (phase === PHASE.EVALUATING) {
     return (
       <div style={{ textAlign: 'center', padding: '5rem 2rem' }}>
-        <div style={{ width: 64, height: 64, borderRadius: '50%', background: '#E6F1FB', display: 'flex', alignItems: 'center', justifyContent: 'center', margin: '0 auto 16px' }}>
-          <i className="ti ti-robot" style={{ fontSize: 28, color: '#185FA5' }} aria-hidden="true" />
+        <div style={{ width: 64, height: 64, borderRadius: '50%', background: '#FEF3E2', display: 'flex', alignItems: 'center', justifyContent: 'center', margin: '0 auto 16px' }}>
+          <i className="ti ti-robot" style={{ fontSize: 28, color: '#F59E0B' }} aria-hidden="true" />
         </div>
         <h3 style={{ fontSize: 18, fontWeight: 500, margin: '0 0 8px', color: 'var(--color-text-primary)' }}>
           Generating your evaluation...
@@ -840,13 +1566,14 @@ export default function ConversationalInterview() {
     return <FinalReport
       evaluation={evaluation}
       violations={violations}
-      onRestart={() => navigate('/')}
+      onRestart={handleRestart}
+      onHome={() => navigate('/')}
     />;
   }
 
   // ── RENDER MAIN INTERVIEW UI (for QUESTION and SUBMITTING phases) ───────────
   return (
-    <div style={{ maxWidth: 860, margin: '0 auto' }}>
+    <div style={{ maxWidth: 1280, margin: '0 auto', width: '100%' }}>
 
       {/* Cheat alert banner */}
       {cheatAlert && (
@@ -874,311 +1601,266 @@ export default function ConversationalInterview() {
       {/* Progress */}
       <div style={{ display: 'flex', alignItems: 'center', gap: 10, marginBottom: 14 }}>
         <div style={{ flex: 1, height: 4, background: 'var(--color-background-secondary)', borderRadius: 2, overflow: 'hidden' }}>
-          <div style={{ height: '100%', background: '#7F77DD', width: `${Math.min((qNumber / 9) * 100, 100)}%`, borderRadius: 2, transition: 'width .5s' }} />
+          <div style={{ height: '100%', background: '#F59E0B', width: `${Math.min((qNumber / 10) * 100, 100)}%`, borderRadius: 2, transition: 'width .5s' }} />
         </div>
         <span style={{ fontSize: 12, color: 'var(--color-text-secondary)' }}>Exchange {qNumber}</span>
       </div>
 
       {/* Action label */}
       {actionLabel && (
-        <div style={{ background: '#E6F1FB', borderRadius: 8, padding: '8px 14px', marginBottom: 10, fontSize: 12, color: '#0C447C', fontWeight: 500 }}>
+        <div style={{ background: '#FEF3E2', borderRadius: 8, padding: '8px 14px', marginBottom: 10, fontSize: 12, color: '#D97706', fontWeight: 500 }}>
           {actionLabel}
         </div>
       )}
 
-      {/* Video call grid */}
-      <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 12, marginBottom: 12 }}>
+      {error && (
+        <div style={{ background: '#FCEBEB', border: '0.5px solid #F09595', borderRadius: 8, padding: '10px 14px', marginBottom: 12, fontSize: 13, color: '#791F1F', display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
+          <span>{error}</span>
+          <button onClick={() => setError('')} style={{ background: 'transparent', border: 'none', color: '#791F1F', cursor: 'pointer', fontWeight: 600, fontSize: 14 }}>✕</button>
+        </div>
+      )}
 
-        {/* Camera feed */}
-        <div style={{ background: '#0F1117', borderRadius: 14, overflow: 'hidden', position: 'relative', aspectRatio: '4/3' }}>
+      {/* Video call container (Webcam ~75% width on desktop, AI panel ~25%) */}
+      <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 mb-4 items-stretch">
+
+        {/* Left column (~75% on desktop): Camera feed */}
+        <div 
+          className="lg:col-span-8 xl:col-span-9 aspect-[4/3] md:aspect-video lg:aspect-auto min-h-[440px] lg:min-h-[540px]"
+          style={{ background: '#0F1117', borderRadius: 16, overflow: 'hidden', position: 'relative', width: '100%', height: '100%' }}
+        >
           <video ref={videoRef} autoPlay muted playsInline
             onLoadedMetadata={() => videoRef.current?.play().catch(() => {})}
             onPause={() => videoRef.current?.play().catch(() => {})}
             style={{ width: '100%', height: '100%', objectFit: 'cover', transform: 'scaleX(-1)' }}
           />
-          <div style={{ position: 'absolute', top: 10, left: 10, background: 'rgba(0,0,0,0.6)', color: '#fff', fontSize: 11, padding: '3px 10px', borderRadius: 6 }}>You</div>
-          <div style={{ position: 'absolute', top: 10, right: 10, background: integrityScore > 70 ? 'rgba(15,110,86,0.85)' : 'rgba(163,45,45,0.85)', color: '#fff', fontSize: 10, padding: '3px 9px', borderRadius: 6, fontWeight: 500 }}>
+          <div style={{ position: 'absolute', top: 12, left: 12, background: 'rgba(0,0,0,0.6)', color: '#fff', fontSize: 11, padding: '3px 10px', borderRadius: 6, backdropFilter: 'blur(4px)' }}>You</div>
+          <div style={{ position: 'absolute', top: 12, right: 12, background: integrityScore > 70 ? 'rgba(15,110,86,0.85)' : 'rgba(163,45,45,0.85)', color: '#fff', fontSize: 10, padding: '3px 9px', borderRadius: 6, fontWeight: 500, backdropFilter: 'blur(4px)' }}>
             {integrityScore}%
           </div>
         </div>
 
-        {/* AI question panel */}
-        <div style={{ background: 'var(--color-background-primary)', border: '0.5px solid var(--color-border-tertiary)', borderRadius: 14, padding: '1.25rem', display: 'flex', flexDirection: 'column', gap: 10 }}>
-          <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
-            <div style={{ width: 44, height: 44, borderRadius: '50%', background: phase === PHASE.SUBMITTING ? '#7F77DD' : '#E6F1FB', display: 'flex', alignItems: 'center', justifyContent: 'center', flexShrink: 0, transition: 'background .3s' }}>
-              <i className="ti ti-robot" style={{ fontSize: 22, color: phase === PHASE.SUBMITTING ? '#fff' : '#185FA5' }} aria-hidden="true" />
-            </div>
-            <div style={{ flex: 1, display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', flexWrap: 'wrap', gap: 6 }}>
-              <div>
-                <div style={{ fontSize: 13, fontWeight: 500, color: 'var(--color-text-primary)' }}>AI Interviewer</div>
-                <div style={{ fontSize: 11, color: 'var(--color-text-secondary)', display: 'flex', alignItems: 'center', gap: 6, marginTop: 2 }}>
-                  <span>{phase === PHASE.SUBMITTING ? 'Thinking of next question...' : 'Ready for your answer'}</span>
+        {/* Right column (~25% on desktop): AI Interviewer card + Voice Answer panel */}
+        <div className="lg:col-span-4 xl:col-span-3" style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
+          {/* AI question panel */}
+          <div style={{ background: 'var(--color-background-primary)', border: '0.5px solid var(--color-border-tertiary)', borderRadius: 14, padding: '1.25rem', display: 'flex', flexDirection: 'column', gap: 10 }}>
+            <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+              <div style={{ width: 40, height: 40, borderRadius: '50%', background: phase === PHASE.SUBMITTING ? '#F59E0B' : '#FEF3E2', display: 'flex', alignItems: 'center', justifyContent: 'center', flexShrink: 0, transition: 'background .3s' }}>
+                <i className="ti ti-robot" style={{ fontSize: 20, color: phase === PHASE.SUBMITTING ? '#fff' : '#F59E0B' }} aria-hidden="true" />
+              </div>
+              <div style={{ flex: 1, minWidth: 0 }}>
+                <div style={{ fontSize: 13, fontWeight: 600, color: 'var(--color-text-primary)' }}>AI Interviewer</div>
+                <div style={{ fontSize: 11, color: 'var(--color-text-secondary)', display: 'flex', alignItems: 'center', gap: 4, marginTop: 2, flexWrap: 'wrap' }}>
+                  <span>{phase === PHASE.SUBMITTING ? 'Thinking of next question...' : 'Ready for your response'}</span>
                   {phase === PHASE.QUESTION && qNumber > 0 && (
-                    <span style={{ background: '#F3F4F6', color: '#4B5563', padding: '1px 6px', borderRadius: 4, fontWeight: 600, fontSize: 10 }}>
-                      Question {qNumber} of 9
+                    <span style={{ background: 'var(--color-background-secondary)', color: 'var(--color-text-secondary)', padding: '1px 5px', borderRadius: 4, fontWeight: 600, fontSize: 10 }}>
+                      {qNumber}/10
                     </span>
                   )}
                 </div>
               </div>
-              
-              {phase === PHASE.QUESTION && (
-                <div style={{ display: 'flex', gap: 6, alignItems: 'center' }}>
-                  {currentQ?.category && (
-                    <span style={{ fontSize: 10, background: '#EEEDFE', color: '#534AB7', border: '0.5px solid #C4C0F5', padding: '2px 8px', borderRadius: 99, fontWeight: 600, textTransform: 'uppercase' }}>
+            </div>
+
+            {phase === PHASE.QUESTION && currentQ?.category && (
+              <div style={{ display: 'flex', gap: 6, alignItems: 'center', flexWrap: 'wrap' }}>
+                {(() => {
+                  const cat = currentQ.category.toLowerCase();
+                  let bg = '#FEF3E2';
+                  let color = '#D97706';
+                  let border = '0.5px solid #FCD34D';
+                  if (cat === 'intro') {
+                    bg = '#EEF2FF';
+                    color = '#4F46E5';
+                    border = '0.5px solid #A5B4FC';
+                  } else if (cat === 'behavioural' || cat === 'behavioral') {
+                    bg = '#FDF2F8';
+                    color = '#DB2777';
+                    border = '0.5px solid #F472B6';
+                  } else if (cat === 'role-specific') {
+                    bg = '#F0FDF4';
+                    color = '#16A34A';
+                    border = '0.5px solid #86EFAC';
+                  }
+                  return (
+                    <span style={{ fontSize: 10, background: bg, color: color, border: border, padding: '2px 7px', borderRadius: 99, fontWeight: 600, textTransform: 'uppercase' }}>
                       {currentQ.category}
                     </span>
-                  )}
-                  {currentQ?.topic && (
-                    <span style={{ fontSize: 10, background: '#E1F5EE', color: '#0F6E56', border: '0.5px solid #5DCAA5', padding: '2px 8px', borderRadius: 99, fontWeight: 600, textTransform: 'capitalize' }}>
-                      {currentQ.topic}
-                    </span>
-                  )}
-                </div>
-              )}
-            </div>
-          </div>
+                  );
+                })()}
+                {currentQ?.topic && (
+                  <span style={{ fontSize: 10, background: '#E1F5EE', color: '#0F6E56', border: '0.5px solid #5DCAA5', padding: '2px 7px', borderRadius: 99, fontWeight: 600, textTransform: 'capitalize' }}>
+                    {currentQ.topic}
+                  </span>
+                )}
+              </div>
+            )}
 
-          {/* TTS and Voice mode controls */}
-          {phase === PHASE.QUESTION && currentQ?.question && (
-            <div style={{ display: 'flex', flexDirection: 'column', gap: 6, marginBottom: 8 }}>
-              <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
-                <style>{`
-                  .voice-dot-speaking {
-                    width: 8px; height: 8px; background: #378ADD; border-radius: 50%;
-                    animation: pulse-speaking 1.2s infinite ease-in-out;
-                  }
-                  .voice-dot-listening {
-                    width: 8px; height: 8px; background: #1D9E75; border-radius: 50%;
-                    animation: pulse-listening 1s infinite ease-in-out;
-                  }
-                  @keyframes pulse-speaking {
-                    0% { transform: scale(0.8); opacity: 0.5; }
-                    50% { transform: scale(1.2); opacity: 1; }
-                    100% { transform: scale(0.8); opacity: 0.5; }
-                  }
-                  @keyframes pulse-listening {
-                    0% { transform: scale(0.8); box-shadow: 0 0 0 0 rgba(29, 158, 117, 0.7); }
-                    70% { transform: scale(1.1); box-shadow: 0 0 0 6px rgba(29, 158, 117, 0); }
-                    100% { transform: scale(0.8); box-shadow: 0 0 0 0 rgba(29, 158, 117, 0); }
-                  }
-                `}</style>
+            {/* Question text with typewriter */}
+            <div style={{ fontSize: 14, color: 'var(--color-text-primary)', lineHeight: 1.6, minHeight: 60, margin: '2px 0' }}>
+              {phase === PHASE.SUBMITTING ? (
+                <span style={{ color: 'var(--color-text-tertiary)', fontStyle: 'italic' }}>
+                  AI is thinking of next question<span className="anim-dots" />
+                  <style>{`
+                    .anim-dots::after {
+                      content: '';
+                      animation: adots 1.5s infinite;
+                    }
+                    @keyframes adots {
+                      0% { content: ''; }
+                      25% { content: '.'; }
+                      50% { content: '..'; }
+                      75% { content: '...'; }
+                      100% { content: ''; }
+                    }
+                  `}</style>
+                </span>
+              ) : currentQ?.question ? (
+                <TypewriterText
+                  key={currentQ.question}
+                  text={currentQ.question}
+                  speed={25}
+                />
+              ) : null}
+            </div>
+
+            {/* Question Action Row: TTS Hear Question */}
+            {phase === PHASE.QUESTION && (
+              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'flex-start', borderTop: '0.5px solid var(--color-border-tertiary)', paddingTop: 8, marginTop: 'auto' }}>
                 <button
                   onClick={() => speakQuestion(currentQ.question)}
                   disabled={isSpeaking}
                   style={{
                     background: isSpeaking ? 'var(--color-background-secondary)' : 'none',
                     border: '0.5px solid var(--color-border-secondary)',
-                    borderRadius: 6, padding: '5px 12px', fontSize: 11, cursor: isSpeaking ? 'not-allowed' : 'pointer',
+                    borderRadius: 6, padding: '4px 10px', fontSize: 11, cursor: isSpeaking ? 'not-allowed' : 'pointer',
                     color: isSpeaking ? 'var(--color-text-tertiary)' : 'var(--color-text-secondary)',
                     display: 'flex', alignItems: 'center', gap: 5, fontWeight: 500
                   }}
                 >
-                  🔊 {isSpeaking ? 'Interviewer Speaking...' : 'Hear question'}
+                  🔊 {isSpeaking ? 'Speaking...' : 'Hear question'}
                 </button>
+              </div>
+            )}
+          </div>
 
-                {isListening ? (
-                  <button
-                    onClick={() => {
-                      isManualStopRef.current = true;
-                      if (recognitionRef.current) {
-                        try { recognitionRef.current.stop(); } catch (e) {}
-                      }
-                    }}
-                    style={{
-                      background: 'none', border: '0.5px solid #F09595',
-                      borderRadius: 6, padding: '5px 12px', fontSize: 11, cursor: 'pointer',
-                      color: '#E24B4A', display: 'flex', alignItems: 'center', gap: 5, fontWeight: 500
-                    }}
-                  >
-                    🛑 Stop Listening
-                  </button>
-                ) : (
-                  <button
-                    onClick={() => {
-                      isManualStopRef.current = false;
-                      startListening();
-                    }}
-                    disabled={isSpeaking}
-                    style={{
-                      background: isSpeaking ? 'var(--color-background-secondary)' : 'none',
-                      border: '0.5px solid var(--color-border-secondary)',
-                      borderRadius: 6, padding: '5px 12px', fontSize: 11, cursor: isSpeaking ? 'not-allowed' : 'pointer',
-                      color: isSpeaking ? 'var(--color-text-tertiary)' : 'var(--color-text-secondary)',
-                      display: 'flex', alignItems: 'center', gap: 5, fontWeight: 500
-                    }}
-                  >
-                    🎙 Start Voice Input
-                  </button>
-                )}
-
-                {(isSpeaking || isListening) && (
-                  <button
-                    onClick={handleStopAll}
-                    style={{
-                      background: 'none', border: '0.5px solid var(--color-border-secondary)',
-                      borderRadius: 6, padding: '5px 12px', fontSize: 11, cursor: 'pointer',
-                      color: 'var(--color-text-secondary)', fontWeight: 500
-                    }}
-                  >
-                    ⏹ Interrupt/Stop All
-                  </button>
-                )}
-
-                {/* Voice Status Indicator */}
-                <div style={{ display: 'flex', alignItems: 'center', gap: 6, marginLeft: 'auto', fontSize: 11 }}>
-                  {voiceStatus === 'speaking' && (
-                    <span style={{ color: '#378ADD', display: 'flex', alignItems: 'center', gap: 4 }}>
-                      <span className="voice-dot-speaking" /> Interviewer speaking...
-                    </span>
-                  )}
-                  {voiceStatus === 'listening' && (
-                    <span style={{ color: '#1D9E75', display: 'flex', alignItems: 'center', gap: 4, fontWeight: 500 }}>
-                      <span className="voice-dot-listening" /> Mic active · Speak now
-                    </span>
-                  )}
-                  {voiceStatus === 'idle' && (
-                    <span style={{ color: 'var(--color-text-tertiary)' }}>Voice mode ready</span>
-                  )}
-                  {voiceStatus === 'error' && (
-                    <span style={{ color: '#E24B4A', fontWeight: 500 }}>Voice system error</span>
-                  )}
-                </div>
+          {/* Voice Response Area & Spoken Transcript (QUESTION phase) */}
+          {phase === PHASE.QUESTION && (
+            <div style={{
+              background: 'var(--color-background-primary)',
+              border: isListening ? '1.5px solid #1D9E75' : '1px solid var(--color-border-tertiary)',
+              borderRadius: 14,
+              padding: '1rem',
+              display: 'flex',
+              flexDirection: 'column',
+              gap: 10,
+              boxShadow: isListening ? '0 0 0 3px rgba(29, 158, 117, 0.12)' : 'none',
+              transition: 'all .3s ease'
+            }}>
+              {/* Title */}
+              <div style={{ fontSize: 12, fontWeight: 600, color: 'var(--color-text-secondary)' }}>
+                Spoken Response
               </div>
 
+              {/* READ-ONLY LIVE TRANSCRIPT DISPLAY */}
+              <div
+                ref={transcriptContainerRef}
+                style={{
+                  minHeight: 110,
+                  maxHeight: 180,
+                  overflowY: 'auto',
+                  background: 'var(--color-background-secondary)',
+                  border: '0.5px solid var(--color-border-secondary)',
+                  borderRadius: 10,
+                  padding: '10px 12px',
+                  fontSize: 13,
+                  lineHeight: 1.6,
+                  color: 'var(--color-text-primary)',
+                  position: 'relative',
+                  userSelect: 'text',
+                }}
+              >
+                {typedAnswer.trim() ? (
+                  <div style={{ wordBreak: 'break-word', whiteSpace: 'pre-wrap' }}>
+                    {typedAnswer}
+                    {isListening && (
+                      <span style={{
+                        display: 'inline-block',
+                        width: 5,
+                        height: 13,
+                        background: '#1D9E75',
+                        marginLeft: 4,
+                        verticalAlign: 'middle',
+                        borderRadius: 1,
+                        animation: 'cur .8s infinite'
+                      }} />
+                    )}
+                  </div>
+                ) : (
+                  <div style={{ color: 'var(--color-text-tertiary)', fontStyle: 'italic', fontSize: 12, height: '100%', display: 'flex', alignItems: 'center' }}>
+                    {isListening ? 'Speak your answer into your microphone...' : 'Your spoken transcript will appear here.'}
+                  </div>
+                )}
+              </div>
+
+              {/* Voice Error Alert */}
               {voiceError && (
-                <div style={{ fontSize: 11, color: '#E24B4A', background: '#FCEBEB', padding: '6px 10px', borderRadius: 6, border: '0.5px solid #F09595', marginTop: 4 }}>
-                  ⚠ {voiceError}
+                <div style={{ fontSize: 11, color: '#E24B4A', background: '#FCEBEB', padding: '6px 10px', borderRadius: 6, border: '0.5px solid #F09595', display: 'flex', alignItems: 'center', gap: 6 }}>
+                  <AlertCircle size={14} />
+                  <span>{voiceError}</span>
                 </div>
+              )}
+
+              {/* Fallback button if recognition stops */}
+              {!isListening && !isSpeaking && (
+                <button
+                  onClick={() => {
+                    isManualStopRef.current = false;
+                    startListening();
+                  }}
+                  style={{
+                    width: '100%',
+                    background: '#1D9E75',
+                    color: '#fff',
+                    border: 'none',
+                    padding: '10px 14px',
+                    borderRadius: 8,
+                    fontSize: 13,
+                    fontWeight: 600,
+                    cursor: 'pointer',
+                    display: 'flex',
+                    alignItems: 'center',
+                    justifyContent: 'center',
+                    gap: 6,
+                    boxShadow: '0 2px 6px rgba(29, 158, 117, 0.2)',
+                    transition: 'all .2s'
+                  }}
+                >
+                  <Mic size={15} />
+                  Start Speaking
+                </button>
               )}
             </div>
           )}
 
-          {/* Question text with typewriter */}
-          <div style={{ fontSize: 15, color: 'var(--color-text-primary)', lineHeight: 1.7, flex: 1, minHeight: 80 }}>
-            {phase === PHASE.SUBMITTING ? (
-              <span style={{ color: 'var(--color-text-tertiary)', fontStyle: 'italic' }}>
-                AI is thinking of next question<span className="anim-dots" />
-                <style>{`
-                  .anim-dots::after {
-                    content: '';
-                    animation: adots 1.5s infinite;
-                  }
-                  @keyframes adots {
-                    0% { content: ''; }
-                    25% { content: '.'; }
-                    50% { content: '..'; }
-                    75% { content: '...'; }
-                    100% { content: ''; }
-                  }
-                `}</style>
-              </span>
-            ) : currentQ?.question ? (
-              <TypewriterText
-                key={currentQ.question}
-                text={currentQ.question}
-                speed={25}
-                onDone={() => textareaRef.current?.focus()}
-              />
-            ) : null}
-          </div>
+          {/* Submitting state */}
+          {phase === PHASE.SUBMITTING && (
+            <div style={{ background: '#FEF3E2', border: '0.5px solid #FCD34D', borderRadius: 10, padding: '14px 16px', display: 'flex', alignItems: 'center', gap: 10, fontSize: 13, color: '#D97706' }}>
+              <i className="ti ti-loader" aria-hidden="true" style={{ fontSize: 18 }} />
+              <span>AI is analyzing your spoken answer and preparing next question<span className="anim-dots" /></span>
+            </div>
+          )}
 
-          {/* Replay and Skip buttons */}
-          {phase === PHASE.QUESTION && (
-            <div style={{ display: 'flex', gap: 8, borderTop: '0.5px solid var(--color-border-tertiary)', paddingTop: 10 }}>
-              <button
-                onClick={handleSkip}
-                style={{ fontSize: 12, padding: '6px 14px', borderRadius: 8, cursor: 'pointer', background: 'var(--color-background-secondary)', color: 'var(--color-text-secondary)', border: '0.5px solid var(--color-border-secondary)', marginLeft: 'auto' }}>
-                Skip this question
-              </button>
+          {/* Error */}
+          {error && (
+            <div style={{ background: '#FCEBEB', border: '0.5px solid #F09595', borderRadius: 8, padding: '10px 14px', fontSize: 13, color: '#791F1F' }}>
+              {error}
             </div>
           )}
         </div>
+
       </div>
 
-      {/* Answer box — always visible during QUESTION phase */}
-      {phase === PHASE.QUESTION && (
-        <div style={{ background: 'var(--color-background-primary)', border: '2px solid #7F77DD', borderRadius: 12, padding: '1rem 1.25rem', marginBottom: 12 }}>
-          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 8 }}>
-            <span style={{ fontSize: 12, fontWeight: 500, color: '#534AB7' }}>
-              ✏ Your answer
-            </span>
-            <span style={{ fontSize: 11, color: 'var(--color-text-tertiary)' }}>
-              {typedAnswer.length} characters · Ctrl+Enter to submit
-            </span>
-          </div>
-          <textarea
-            ref={textareaRef}
-            value={typedAnswer}
-            onChange={e => setTypedAnswer(e.target.value)}
-            onKeyDown={e => {
-              if (e.key === 'Enter' && e.ctrlKey && typedAnswer) {
-                e.preventDefault();
-                handleSubmit();
-              }
-            }}
-            placeholder="Type your answer here... Be detailed and specific. Press Ctrl+Enter to submit."
-            autoFocus
-            style={{
-              width: '100%',
-              minHeight: 140,
-              border: 'none',
-              outline: 'none',
-              fontSize: 14,
-              lineHeight: 1.7,
-              color: 'var(--color-text-primary)',
-              background: 'transparent',
-              resize: 'vertical',
-              boxSizing: 'border-box',
-              fontFamily: 'inherit',
-            }}
-          />
-          
-          {/* Word count display */}
-          <div style={{ marginTop: -4, marginBottom: 10, display: 'flex', alignItems: 'center' }}>
-            <span style={{ fontSize: 11, color: wordCount >= 10 ? '#0F6E56' : '#D97706', fontWeight: 500 }}>
-              {wordCount} words
-            </span>
-          </div>
-
-          <div style={{ display: 'flex', gap: 10, marginTop: 10 }}>
-            <button
-              onClick={handleSubmit}
-              disabled={!typedAnswer}
-              style={{
-                flex: 1,
-                background: typedAnswer ? '#7F77DD' : '#E5E7EB',
-                color: typedAnswer ? '#fff' : '#9CA3AF',
-                border: 'none',
-                padding: '11px 0',
-                borderRadius: 8,
-                fontSize: 14,
-                fontWeight: 500,
-                cursor: typedAnswer ? 'pointer' : 'not-allowed',
-                transition: 'background .2s',
-              }}>
-              Submit answer →
-            </button>
-          </div>
-        </div>
-      )}
-
-      {/* Submitting state */}
-      {phase === PHASE.SUBMITTING && (
-        <div style={{ background: '#EEEDFE', border: '0.5px solid #C4C0F5', borderRadius: 10, padding: '14px 16px', marginBottom: 12, display: 'flex', alignItems: 'center', gap: 10, fontSize: 13, color: '#3C3489' }}>
-          <i className="ti ti-loader" aria-hidden="true" style={{ fontSize: 18 }} />
-          <span>AI is thinking of next question<span className="anim-dots" /></span>
-        </div>
-      )}
-
-      {/* Error */}
-      {error && (
-        <div style={{ background: '#FCEBEB', border: '0.5px solid #F09595', borderRadius: 8, padding: '10px 14px', marginBottom: 12, fontSize: 13, color: '#791F1F' }}>
-          {error}
-        </div>
-      )}
-
       {/* Stats */}
-      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)', gap: 8 }}>
+      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)', gap: 8, marginBottom: 12 }}>
         {[
           { label: 'Exchange', value: qNumber },
           { label: 'Integrity', value: `${integrityScore}%` },

@@ -157,6 +157,22 @@ class TailoredResume(Base):
 
     session = relationship("ResumeSession")
 
+
+class ConversationTurn(Base):
+    __tablename__ = "conversation_turns"
+
+    id           = Column(Integer, primary_key=True, index=True)
+    session_id   = Column(Integer, ForeignKey("resume_sessions.id"))
+    role         = Column(String)        # 'interviewer' | 'candidate'
+    content      = Column(Text)          # the message text
+    topic        = Column(String, nullable=True)
+    category     = Column(String, nullable=True)
+    difficulty   = Column(String, nullable=True)
+    action       = Column(String, nullable=True)  # FOLLOW_UP | PROBE | PIVOT | CLOSE
+    answer_score = Column(Float, nullable=True)
+    created_at   = Column(DateTime, default=datetime.utcnow)
+
+
 def get_db():
     db = SessionLocal()
     try:

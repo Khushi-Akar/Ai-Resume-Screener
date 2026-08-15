@@ -230,11 +230,11 @@ export default function CameraGate({ onReady, questions = [], voiceError = '' })
       <div style={{ textAlign: 'center', marginBottom: 28 }}>
         <div style={{
           width: 68, height: 68, borderRadius: '50%',
-          background: '#E6F1FB',
+          background: '#FEF3E2',
           display: 'flex', alignItems: 'center', justifyContent: 'center',
           margin: '0 auto 14px',
         }}>
-          <i className="ti ti-video" style={{ fontSize: 30, color: '#185FA5' }} aria-hidden="true" />
+          <i className="ti ti-video" style={{ fontSize: 30, color: '#F59E0B' }} aria-hidden="true" />
         </div>
         <h2 style={{ fontSize: 22, fontWeight: 500, margin: '0 0 8px', color: 'var(--color-text-primary)' }}>
           Camera setup required
@@ -341,7 +341,7 @@ export default function CameraGate({ onReady, questions = [], voiceError = '' })
 
       {/* CTA buttons */}
       {step === 'intro' && (
-        <button onClick={runChecks} style={btnStyle('#378ADD')}>
+        <button onClick={runChecks} style={btnStyle('#F59E0B')}>
           <i className="ti ti-camera" aria-hidden="true" style={{ marginRight: 6 }} />
           Allow camera & run setup checks
         </button>

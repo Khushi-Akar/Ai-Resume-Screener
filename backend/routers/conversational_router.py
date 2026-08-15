@@ -11,13 +11,11 @@ New API endpoints for conversational interview:
 
 from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy.orm import Session
-from sqlalchemy import Column, Integer, Text, String, DateTime, ForeignKey, Float
 from pydantic import BaseModel
-from datetime import datetime
 import json
 import asyncio
 
-from models.database import get_db, ResumeSession, Base, engine
+from models.database import get_db, ResumeSession, Base, engine, ConversationTurn
 from routers.auth import get_current_user
 from services.conversational_interview import (
     start_interview,
@@ -28,26 +26,6 @@ from services.conversational_interview import (
 from services.llm_service import handle_llm_exception
 
 router = APIRouter(prefix="/api/conversation", tags=["conversation"])
-
-
-# ── New DB model for conversation turns ──────────────────────────────────────
-class ConversationTurn(Base):
-    __tablename__ = "conversation_turns"
-
-    id           = Column(Integer, primary_key=True, index=True)
-    session_id   = Column(Integer, ForeignKey("resume_sessions.id"))
-    role         = Column(String)        # 'interviewer' | 'candidate'
-    content      = Column(Text)          # the message text
-    topic        = Column(String, nullable=True)
-    category     = Column(String, nullable=True)
-    difficulty   = Column(String, nullable=True)
-    action       = Column(String, nullable=True)  # FOLLOW_UP | PROBE | PIVOT | CLOSE
-    answer_score = Column(Float, nullable=True)
-    created_at   = Column(DateTime, default=datetime.utcnow)
-
-
-# Create the table if it doesn't exist
-Base.metadata.create_all(bind=engine)
 
 
 # ── Pydantic schemas ──────────────────────────────────────────────────────────
@@ -126,20 +104,16 @@ async def start_conversation(
         ).delete()
         db.commit()
 
-        try:
-            result = await asyncio.to_thread(
-                start_interview, session.resume_text, session.job_description
-            )
-        except Exception as e:
-            handle_llm_exception(e)
+        # Fixed opening question (Question 1)
+        result = start_interview(session.resume_text, session.job_description)
 
         # Save interviewer turn
         turn = ConversationTurn(
             session_id = session_id,
             role       = "interviewer",
             content    = result.get("question", ""),
-            topic      = result.get("topic", "intro"),
-            category   = result.get("category", "technical"),
+            topic      = result.get("topic", "Introduction & Background"),
+            category   = result.get("category", "INTRO"),
             difficulty = result.get("difficulty", "easy"),
             action     = result.get("action", "PIVOT"),
         )
@@ -149,8 +123,8 @@ async def start_conversation(
         return {
             "action":          result.get("action", "PIVOT"),
             "question":        result.get("question", ""),
-            "topic":           result.get("topic", "intro"),
-            "category":        result.get("category", "technical"),
+            "topic":           result.get("topic", "Introduction & Background"),
+            "category":        result.get("category", "INTRO"),
             "difficulty":      result.get("difficulty", "easy"),
             "question_number": 1,
             "is_last":         False,
@@ -200,7 +174,7 @@ async def submit_response(
         db.add(candidate_turn)
         db.commit()
 
-        MAX_QUESTIONS = 9
+        MAX_QUESTIONS = 10
 
         try:
             result = await asyncio.to_thread(

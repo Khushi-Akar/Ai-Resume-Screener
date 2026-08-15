@@ -35,12 +35,38 @@ def clean_resume_text(text: str) -> str:
     return "\n".join(lines)
 
 
+class PasswordProtectedPDFError(ValueError):
+    pass
+
+
 def validate_pdf(file_bytes: bytes) -> bool:
     """
     Check if uploaded file is a valid PDF.
+    Raises PasswordProtectedPDFError if the PDF is password-protected or encrypted.
     """
 
     print(f"[DEBUG] validate_pdf: len(file_bytes) = {len(file_bytes) if file_bytes is not None else 'None'}, type = {type(file_bytes)}")
+    
+    # Check for encryption first
+    try:
+        with fitz.open(stream=file_bytes, filetype="pdf") as doc:
+            if getattr(doc, "needs_pass", 0) > 0 or getattr(doc, "is_encrypted", False):
+                raise PasswordProtectedPDFError("This PDF is password-protected")
+            if len(doc) > 0:
+                try:
+                    # Force page access check to see if it triggers decryption error
+                    doc[0].get_text()
+                except Exception as pe:
+                    err_msg = str(pe).lower()
+                    if "password" in err_msg or "encrypted" in err_msg or "authenticate" in err_msg or "decrypt" in err_msg:
+                        raise PasswordProtectedPDFError("This PDF is password-protected") from pe
+    except PasswordProtectedPDFError:
+        raise
+    except Exception as e:
+        err_msg = str(e).lower()
+        if "password" in err_msg or "encrypted" in err_msg or "authenticate" in err_msg or "decrypt" in err_msg:
+            raise PasswordProtectedPDFError("This PDF is password-protected") from e
+
     try:
         with fitz.open(stream=file_bytes, filetype="pdf") as doc:
             return len(doc) > 0
