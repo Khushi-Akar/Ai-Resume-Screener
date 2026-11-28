@@ -30,7 +30,7 @@ def clean_resume_text(text: str) -> str:
     text = re.sub(r" {2,}", " ", text)
 
     # Remove standalone page numbers
-    text = re.sub(r"^\d+$", "", text, flags=re.MULTILINE)
+    text = re.sub(r"^[ \t]*\d+[ \t]*$", "", text, flags=re.MULTILINE)
 
     lines = [line.strip() for line in text.split("\n")]
     lines = [line for line in lines if line]

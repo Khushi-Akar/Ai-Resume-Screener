@@ -58,7 +58,11 @@ def client(monkeypatch):
     monkeypatch.setattr(services.email_service, "send_welcome_email", lambda email: None)
 
     from fastapi.testclient import TestClient
+    from limiter import limiter
     from main import app
+
+    # Rate limits (e.g. 5/minute on register) would make tests flaky; disable them.
+    limiter.enabled = False
 
     with TestClient(app) as test_client:
         yield test_client

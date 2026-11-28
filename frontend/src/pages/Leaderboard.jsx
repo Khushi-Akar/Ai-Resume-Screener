@@ -5,16 +5,14 @@ export default function Leaderboard() {
   const [data, setData] = useState([]);
   const [loading, setLoading] = useState(true);
 
-  const fetchLeaderboard = useCallback(async () => {
-    try {
-      const leaderboard = await getLeaderboard();
-      setData(leaderboard);
-    } catch (err) {
-      console.error('Failed to load leaderboard data:', err);
-    } finally {
-      setLoading(false);
-    }
-  }, []);
+  const fetchLeaderboard = useCallback(
+    () =>
+      getLeaderboard()
+        .then((leaderboard) => setData(leaderboard))
+        .catch((err) => console.error('Failed to load leaderboard data:', err))
+        .finally(() => setLoading(false)),
+    []
+  );
 
   useEffect(() => {
     fetchLeaderboard();

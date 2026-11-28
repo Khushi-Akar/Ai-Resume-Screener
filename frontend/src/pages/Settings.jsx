@@ -7,16 +7,15 @@ export default function Settings() {
   const [saving, setSaving] = useState(false);
   const [message, setMessage] = useState('');
 
-  const fetchSettings = useCallback(async () => {
-    try {
-      const res = await client.get('/api/auth/me');
-      setEnabled(res.data.email_notifications_enabled);
-    } catch (err) {
-      console.error("[Settings] Error fetching settings:", err);
-    } finally {
-      setLoading(false);
-    }
-  }, []);
+  const fetchSettings = useCallback(
+    () =>
+      client
+        .get('/api/auth/me')
+        .then((res) => setEnabled(res.data.email_notifications_enabled))
+        .catch((err) => console.error('[Settings] Error fetching settings:', err))
+        .finally(() => setLoading(false)),
+    []
+  );
 
   useEffect(() => {
     fetchSettings();

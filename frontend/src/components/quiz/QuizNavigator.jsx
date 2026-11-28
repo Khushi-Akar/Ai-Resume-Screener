@@ -15,8 +15,8 @@ export default function QuizNavigator({
   };
 
   const getStatusColorClass = (status, isCurrent) => {
-    let baseClass = '';
-    
+    let baseClass;
+
     switch (status) {
       case 'attempted':
         baseClass = 'bg-green-500 hover:bg-green-600 text-white border-green-600';

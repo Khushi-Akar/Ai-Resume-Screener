@@ -12,8 +12,8 @@ export default function QuizFeedbackPanel({
   const isCorrect = feedback.is_correct;
 
   // Background and text colors based on correctness
-  let cardClass = '';
-  let titleText = '';
+  let cardClass;
+  let titleText;
   
   if (isCorrect) {
     cardClass = 'border-green-200 dark:border-green-900/50 bg-green-50 dark:bg-green-950/40 text-green-900 dark:text-green-300';

@@ -1345,6 +1345,8 @@ export default function ConversationalInterview() {
   // Auto-play when question changes
   useEffect(() => {
     if (phase === PHASE.QUESTION && currentQ?.question) {
+      // Intentional: syncs React state with the browser speech API when a new question appears.
+      // eslint-disable-next-line react-hooks/set-state-in-effect
       speakQuestion(currentQ.question);
     }
     return () => {

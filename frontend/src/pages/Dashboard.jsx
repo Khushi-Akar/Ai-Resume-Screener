@@ -200,17 +200,17 @@ export default function Dashboard() {
     }
   }
 
-  const fetchRecommendations = useCallback(async () => {
-    try {
-      const res = await getJobRecommendations(sessionId);
-      setRecommendations(res);
-    } catch (err) {
-      console.error("Failed to load recommendations, falling back to samples:", err);
-      setRecommendations(FALLBACK_JOBS_FRONTEND);
-    } finally {
-      setRecommendationsLoading(false);
-    }
-  }, [sessionId]);
+  const fetchRecommendations = useCallback(
+    () =>
+      getJobRecommendations(sessionId)
+        .then((res) => setRecommendations(res))
+        .catch((err) => {
+          console.error("Failed to load recommendations, falling back to samples:", err);
+          setRecommendations(FALLBACK_JOBS_FRONTEND);
+        })
+        .finally(() => setRecommendationsLoading(false)),
+    [sessionId]
+  );
 
   useEffect(() => {
     if (isAts) return;

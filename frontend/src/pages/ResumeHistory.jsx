@@ -38,17 +38,17 @@ export default function ResumeHistory() {
   const [diffData, setDiffData] = useState(null);
   const [diffLoading, setDiffLoading] = useState(false);
 
-  const fetchHistory = useCallback(async () => {
-    try {
-      const data = await getResumeHistory(userId);
-      setHistory(data.history || []);
-      setTrend(data.score_trend || []);
-    } catch (err) {
-      console.error('Failed to fetch history:', err);
-    } finally {
-      setLoading(false);
-    }
-  }, [userId]);
+  const fetchHistory = useCallback(
+    () =>
+      getResumeHistory(userId)
+        .then((data) => {
+          setHistory(data.history || []);
+          setTrend(data.score_trend || []);
+        })
+        .catch((err) => console.error('Failed to fetch history:', err))
+        .finally(() => setLoading(false)),
+    [userId]
+  );
 
   useEffect(() => {
     if (userId) {

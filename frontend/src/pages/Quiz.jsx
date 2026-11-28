@@ -336,7 +336,6 @@ export default function Quiz() {
         const status = questionStatuses[q.id] || 'unvisited';
         if (status === 'skipped' || status === 'marked') {
           nextIdx = idx;
-          found = true;
           break;
         }
       }

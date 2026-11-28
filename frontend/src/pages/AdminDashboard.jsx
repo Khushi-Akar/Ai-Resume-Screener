@@ -36,18 +36,20 @@ export default function AdminDashboard() {
   const [loading, setLoading] = useState(isAdmin);
   const [error, setError] = useState('');
 
-  const fetchAnalytics = useCallback(async () => {
-    try {
-      const analyticsData = await getAdminAnalytics();
-      setError('');
-      setData(analyticsData);
-    } catch (err) {
-      console.error(err);
-      setError(err.response?.data?.detail || 'Failed to fetch admin analytics.');
-    } finally {
-      setLoading(false);
-    }
-  }, []);
+  const fetchAnalytics = useCallback(
+    () =>
+      getAdminAnalytics()
+        .then((analyticsData) => {
+          setError('');
+          setData(analyticsData);
+        })
+        .catch((err) => {
+          console.error(err);
+          setError(err.response?.data?.detail || 'Failed to fetch admin analytics.');
+        })
+        .finally(() => setLoading(false)),
+    []
+  );
 
   useEffect(() => {
     if (isAdmin) {
