@@ -1,7 +1,7 @@
 import { useParams, useLocation, useNavigate } from 'react-router-dom';
 import { RadialBarChart, RadialBar, PolarAngleAxis } from 'recharts';
-import { prepareInterview, getSession, getJobRecommendations, addJobPosting, downloadFixedResume, runContentAnalysis } from '../api/client';
-import { useState, useEffect } from 'react';
+import { prepareInterview, getSession, getJobRecommendations, addJobPosting, runContentAnalysis } from '../api/client';
+import { useState, useEffect, useCallback } from 'react';
 import AtsCheckResult from '../components/AtsCheckResult';
 import ContentAnalysisResult from '../components/ContentAnalysisResult';
 import AnalysisStepper from '../components/AnalysisStepper';
@@ -171,17 +171,6 @@ export default function Dashboard() {
     }
   }
 
-  if (isAts) {
-    if (!atsData) {
-      return (
-        <div className="text-center text-gray-500 dark:text-gray-400 py-20 font-medium text-sm">
-          Loading ATS Parseability Results...
-        </div>
-      );
-    }
-    return <AtsDashboardView atsData={atsData} activeSessionId={sessionId} />;
-  }
-
   const [preparing, setPreparing] = useState(false);
   const [session, setSession] = useState(null);
   const [loadingSession, setLoadingSession] = useState(!data);
@@ -200,12 +189,10 @@ export default function Dashboard() {
   const [sourceUrl, setSourceUrl] = useState('');
   const [addingJob, setAddingJob] = useState(false);
 
-  const [downloadingResume, setDownloadingResume] = useState(false);
-  const [downloadError, setDownloadError] = useState('');
-
   const [prevSessionId, setPrevSessionId] = useState(sessionId);
   if (sessionId !== prevSessionId) {
     setPrevSessionId(sessionId);
+    setRecommendationsLoading(true);
     if (!data) {
       setLoadingSession(true);
       setSession(null);
@@ -213,11 +200,26 @@ export default function Dashboard() {
     }
   }
 
+  const fetchRecommendations = useCallback(async () => {
+    try {
+      const res = await getJobRecommendations(sessionId);
+      setRecommendations(res);
+    } catch (err) {
+      console.error("Failed to load recommendations, falling back to samples:", err);
+      setRecommendations(FALLBACK_JOBS_FRONTEND);
+    } finally {
+      setRecommendationsLoading(false);
+    }
+  }, [sessionId]);
+
   useEffect(() => {
+    if (isAts) return;
     if (!data) {
-      setSessionError('');
       getSession(sessionId)
-        .then((result) => setSession(result))
+        .then((result) => {
+          setSessionError('');
+          setSession(result);
+        })
         .catch((err) => {
           console.error(err);
           setSessionError(
@@ -227,26 +229,24 @@ export default function Dashboard() {
         })
         .finally(() => setLoadingSession(false));
     }
-  }, [data, sessionId]);
+  }, [isAts, data, sessionId]);
 
   useEffect(() => {
-    if (sessionId) {
+    if (!isAts && sessionId) {
       fetchRecommendations();
     }
-  }, [sessionId]);
+  }, [isAts, sessionId, fetchRecommendations]);
 
-  const fetchRecommendations = async () => {
-    try {
-      setRecommendationsLoading(true);
-      const res = await getJobRecommendations(sessionId);
-      setRecommendations(res);
-    } catch (err) {
-      console.error("Failed to load recommendations, falling back to samples:", err);
-      setRecommendations(FALLBACK_JOBS_FRONTEND);
-    } finally {
-      setRecommendationsLoading(false);
+  if (isAts) {
+    if (!atsData) {
+      return (
+        <div className="text-center text-gray-500 dark:text-gray-400 py-20 font-medium text-sm">
+          Loading ATS Parseability Results...
+        </div>
+      );
     }
-  };
+    return <AtsDashboardView atsData={atsData} activeSessionId={sessionId} />;
+  }
 
   const handleToggleExpand = (id) => {
     setExpandedJobIds((prev) => ({
@@ -270,37 +270,13 @@ export default function Dashboard() {
       setJobDescription('');
       setSourceUrl('');
       alert('Job posting added successfully!');
+      setRecommendationsLoading(true);
       fetchRecommendations();
     } catch (err) {
       console.error(err);
       alert('Failed to add job posting.');
     } finally {
       setAddingJob(false);
-    }
-  };
-
-  const handleDownloadFixedResume = async () => {
-    setDownloadingResume(true);
-    setDownloadError('');
-
-    try {
-      await downloadFixedResume(sessionId);
-    } catch (err) {
-      let message = 'Could not generate your fixed resume. Please try again.';
-
-      if (err.response && err.response.data instanceof Blob) {
-        try {
-          const text = await err.response.data.text();
-          const parsed = JSON.parse(text);
-          if (parsed.detail) message = parsed.detail;
-        } catch (parseErr) {
-          // ignore — keep generic message
-        }
-      }
-
-      setDownloadError(message);
-    } finally {
-      setDownloadingResume(false);
     }
   };
 
