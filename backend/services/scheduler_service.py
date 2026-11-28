@@ -11,7 +11,7 @@ def calculate_user_weekly_stats(db: Session, user_id: int):
     """
     Computes user stats (streak days, fit score trend) over the last 7 days.
     """
-    one_week_ago = datetime.datetime.utcnow() - datetime.timedelta(days=7)
+    one_week_ago = datetime.datetime.now(datetime.timezone.utc).replace(tzinfo=None) - datetime.timedelta(days=7)
     
     # 1. Practice Streak: find all unique dates the user was active in the past 7 days
     active_dates = set()

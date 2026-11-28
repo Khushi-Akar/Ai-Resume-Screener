@@ -1480,14 +1480,14 @@ No markdown, no wrappers, only valid JSON.
             timeout=25.0
         )
     except Exception as api_err:
-        print("DSA grading API call failed:", api_err)
+        logger.error("DSA grading API call failed: %s", api_err)
         raise api_err
 
     try:
         content = response.choices[0].message.content
         return _clean_json_response(content)
     except Exception as parse_err:
-        print("DSA grading JSON parse failed:", parse_err)
+        logger.error("DSA grading JSON parse failed: %s", parse_err)
         return {
             "is_correct": False,
             "explanation": f"Grading parsing error: {str(parse_err)}"

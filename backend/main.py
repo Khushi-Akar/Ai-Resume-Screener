@@ -1,4 +1,5 @@
 import os
+from contextlib import asynccontextmanager
 from pathlib import Path
 import logging
 from dotenv import load_dotenv
@@ -9,7 +10,7 @@ load_dotenv(_backend_env if _backend_env.exists() else None)
 os.environ.setdefault("ANONYMIZED_TELEMETRY", "False")
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(name)s: %(message)s")
-logger = logging.getLogger("main")
+logger = logging.getLogger(__name__)
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from slowapi import _rate_limit_exceeded_handler
@@ -17,15 +18,45 @@ from slowapi.errors import RateLimitExceeded
 from limiter import limiter
 
 from models.database import create_tables
-from services.rag_service import seed_job_postings_if_empty
 
 from routers import resume, interview, auth, conversational_router, quiz, jobs, admin
 import models.quiz_models
+
+
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    pid = os.getpid()
+    try:
+        from services.llm_service import _executor
+        max_workers = getattr(_executor, "_max_workers", 16)
+        active_threads = len(_executor._threads) if hasattr(_executor, "_threads") else 0
+        q_size = _executor._work_queue.qsize() if hasattr(_executor, "_work_queue") else 0
+        logger.info(f"[STARTUP] Process PID: {pid} | ThreadPoolExecutor max_workers={max_workers} | active_threads={active_threads} | queue_size={q_size}")
+    except Exception as e:
+        logger.warning(f"[STARTUP] Process PID: {pid} (Could not inspect executor: {e})")
+
+    create_tables()
+    logger.info("Database tables created!")
+    try:
+        from services.rag_service import seed_job_postings_if_empty
+        seed_job_postings_if_empty()
+    except Exception as e:
+        logger.error("Failed to seed job postings: %s", e)
+
+    try:
+        from services.scheduler_service import start_scheduler
+        start_scheduler()
+    except Exception as e:
+        logger.error("Failed to start scheduler: %s", e)
+
+    yield
+
 
 app = FastAPI(
     title="AI Resume Screener API",
     description="Upload your resume and get AI-powered feedback",
     version="1.0.0",
+    lifespan=lifespan,
 )
 app.state.limiter = limiter
 app.add_exception_handler(RateLimitExceeded, _rate_limit_exceeded_handler)
@@ -61,36 +92,6 @@ app.include_router(conversational_router.router)
 app.include_router(quiz.router)
 app.include_router(jobs.router)
 app.include_router(admin.router)
-
-
-@app.on_event("startup")
-async def startup():
-    pid = os.getpid()
-    try:
-        from services.llm_service import _executor
-        max_workers = getattr(_executor, "_max_workers", 16)
-        active_threads = len(_executor._threads) if hasattr(_executor, "_threads") else 0
-        q_size = _executor._work_queue.qsize() if hasattr(_executor, "_work_queue") else 0
-        logger.info(f"[STARTUP] Process PID: {pid} | ThreadPoolExecutor max_workers={max_workers} | active_threads={active_threads} | queue_size={q_size}")
-        print(f"\n==================================================================")
-        print(f"[STARTUP] Backend Worker Process PID: {pid}")
-        print(f"[STARTUP] ThreadPoolExecutor Config: max_workers={max_workers} | active_threads={active_threads} | queue_size={q_size}")
-        print(f"==================================================================\n")
-    except Exception as e:
-        logger.warning(f"[STARTUP] Process PID: {pid} (Could not inspect executor: {e})")
-
-    create_tables()
-    logger.info("Database tables created!")
-    try:
-        seed_job_postings_if_empty()
-    except Exception as e:
-        logger.error("Failed to seed job postings: %s", e)
-        
-    try:
-        from services.scheduler_service import start_scheduler
-        start_scheduler()
-    except Exception as e:
-        logger.error("Failed to start scheduler: %s", e)
 
 
 @app.get("/")

@@ -1,0 +1,12 @@
+.env
+.env.*
+venv/
+__pycache__/
+*.pyc
+chroma_db/
+*.db
+tests/
+.pytest_cache/
+*.bat
+*.bat.txt
+.git
