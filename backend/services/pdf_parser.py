@@ -1,5 +1,8 @@
 import fitz
 import re
+import logging
+
+logger = logging.getLogger(__name__)
 
 
 def extract_text_from_pdf(file_bytes: bytes) -> str:
@@ -45,8 +48,6 @@ def validate_pdf(file_bytes: bytes) -> bool:
     Raises PasswordProtectedPDFError if the PDF is password-protected or encrypted.
     """
 
-    print(f"[DEBUG] validate_pdf: len(file_bytes) = {len(file_bytes) if file_bytes is not None else 'None'}, type = {type(file_bytes)}")
-    
     # Check for encryption first
     try:
         with fitz.open(stream=file_bytes, filetype="pdf") as doc:
@@ -72,7 +73,5 @@ def validate_pdf(file_bytes: bytes) -> bool:
             return len(doc) > 0
 
     except Exception as e:
-        import traceback
-        print(f"PDF validation error: {type(e).__name__}: {e}")
-        traceback.print_exc()
+        logger.exception("PDF validation error: %s: %s", type(e).__name__, e)
         return False

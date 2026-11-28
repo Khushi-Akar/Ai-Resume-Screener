@@ -1,12 +1,20 @@
 import os
+from pathlib import Path
 import logging
 from dotenv import load_dotenv
 
-load_dotenv()
+# Ensure .env is always loaded from the backend directory regardless of cwd
+_backend_env = Path(__file__).resolve().parent / ".env"
+load_dotenv(_backend_env if _backend_env.exists() else None)
+os.environ.setdefault("ANONYMIZED_TELEMETRY", "False")
+
 logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(name)s: %(message)s")
 logger = logging.getLogger("main")
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
+from slowapi import _rate_limit_exceeded_handler
+from slowapi.errors import RateLimitExceeded
+from limiter import limiter
 
 from models.database import create_tables
 from services.rag_service import seed_job_postings_if_empty
@@ -18,13 +26,20 @@ app = FastAPI(
     title="AI Resume Screener API",
     description="Upload your resume and get AI-powered feedback",
     version="1.0.0",
-    debug=True
 )
+app.state.limiter = limiter
+app.add_exception_handler(RateLimitExceeded, _rate_limit_exceeded_handler)
+
+allowed_origins_env = os.getenv("ALLOWED_ORIGINS")
+if allowed_origins_env is not None:
+    allowed_origins = [origin.strip() for origin in allowed_origins_env.split(",") if origin.strip()]
+else:
+    allowed_origins = ["http://localhost:5173", "http://127.0.0.1:5173"]
 
 # Allow React frontend to access backend
 app.add_middleware(
     CORSMiddleware,
-    allow_origin_regex=".*",
+    allow_origins=allowed_origins,
     allow_credentials=True,
     allow_methods=["GET", "POST", "PUT", "DELETE", "OPTIONS", "PATCH"],
     allow_headers=[

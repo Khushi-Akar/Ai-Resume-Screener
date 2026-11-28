@@ -1,8 +1,11 @@
 import datetime
+import logging
 from sqlalchemy.orm import Session
 from apscheduler.schedulers.background import BackgroundScheduler
 from models.database import SessionLocal, User, ResumeSession
 from services.email_service import send_weekly_digest, generate_weekly_quiz_challenge_prompt
+
+logger = logging.getLogger(__name__)
 
 def calculate_user_weekly_stats(db: Session, user_id: int):
     """
@@ -32,7 +35,7 @@ def calculate_user_weekly_stats(db: Session, user_id: int):
         for q in quiz_attempts:
             active_dates.add(q.created_at.date())
     except Exception as e:
-        print("[SchedulerService] Error fetching quiz attempts:", e)
+        logger.error("[SchedulerService] Error fetching quiz attempts: %s", e)
         
     streak = len(active_dates)
     
@@ -54,21 +57,21 @@ def send_weekly_digests_job():
     """
     Job that runs weekly to compile stats and email digests to opted-in users.
     """
-    print("[SchedulerService] Running weekly digest scheduled job...")
+    logger.info("[SchedulerService] Running weekly digest scheduled job...")
     db = SessionLocal()
     try:
         # Find all users with email notifications enabled
         users = db.query(User).filter(User.email_notifications_enabled == True).all()
         if not users:
-            print("[SchedulerService] No users opted into email notifications.")
+            logger.info("[SchedulerService] No users opted into email notifications.")
             return
             
         # Generate a single challenge prompt for the weekly digest run to minimize LLM overhead
         challenge_prompt = generate_weekly_quiz_challenge_prompt()
         try:
-            print(f"[SchedulerService] Generated weekly challenge: '{challenge_prompt}'")
+            logger.info("[SchedulerService] Generated weekly challenge: '%s'", challenge_prompt)
         except Exception:
-            print("[SchedulerService] Generated weekly challenge (content has non-ascii characters)")
+            logger.info("[SchedulerService] Generated weekly challenge (content has non-ascii characters)")
         
         for user in users:
             try:
@@ -79,15 +82,15 @@ def send_weekly_digests_job():
                     "quiz_challenge": challenge_prompt
                 }
                 try:
-                    print(f"[SchedulerService] Sending digest to {user.email}: streak={streak}, trend='{score_trend}'")
+                    logger.info("[SchedulerService] Sending digest to %s: streak=%s, trend='%s'", user.email, streak, score_trend)
                 except Exception:
-                    print(f"[SchedulerService] Sending digest to {user.email} (details hidden due to encoding)")
+                    logger.info("[SchedulerService] Sending digest to %s (details hidden due to encoding)", user.email)
                 send_weekly_digest(user.email, stats)
             except Exception as e:
-                print(f"[SchedulerService] Failed sending digest to {user.email}: {e}")
+                logger.error("[SchedulerService] Failed sending digest to %s: %s", user.email, e)
                 
     except Exception as e:
-        print("[SchedulerService] Error running weekly digest job:", e)
+        logger.error("[SchedulerService] Error running weekly digest job: %s", e)
     finally:
         db.close()
 
@@ -97,11 +100,11 @@ def start_scheduler():
     """
     import os
     if os.getenv("ENABLE_SCHEDULED_JOBS") != "true":
-        print("[SchedulerService] Background scheduler is disabled. Set ENABLE_SCHEDULED_JOBS=true to enable.")
+        logger.info("[SchedulerService] Background scheduler is disabled. Set ENABLE_SCHEDULED_JOBS=true to enable.")
         return
 
     scheduler = BackgroundScheduler()
     # Runs every Monday at 9:00 AM
     scheduler.add_job(send_weekly_digests_job, 'cron', day_of_week='mon', hour=9, minute=0)
     scheduler.start()
-    print("[SchedulerService] Background scheduler started! Weekly digests job queued for Mondays at 9:00 AM.")
+    logger.info("[SchedulerService] Background scheduler started! Weekly digests job queued for Mondays at 9:00 AM.")

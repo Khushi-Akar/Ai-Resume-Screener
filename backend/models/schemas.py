@@ -160,6 +160,23 @@ class ATSCheckResponse(BaseModel):
     layout_issues: List[str]
     overall_pass: bool
     suggestions: List[str]
+    ats_score: int
+    created_at: datetime
+
+
+class ContentIssueItem(BaseModel):
+    quote: str
+    category: str
+    explanation: str
+    suggested_fix: str
+
+
+class ContentAnalysisResponse(BaseModel):
+    session_id: int
+    parseability_score: Optional[int] = None
+    content_score: int
+    summary_critique: str
+    flagged_issues: List[ContentIssueItem]
     created_at: datetime
 
 

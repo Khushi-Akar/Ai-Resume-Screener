@@ -3,6 +3,7 @@ import { useNavigate, useLocation } from "react-router-dom";
 import { uploadAndAtsCheck } from "../api/client";
 import { useDraft } from "../context/DraftContext";
 import FileDropzone from "../components/FileDropzone";
+import AnalysisStepper from "../components/AnalysisStepper";
 import "./UploadPage.css";
 
 const FileIcon = () => (
@@ -110,15 +111,7 @@ export default function UploadPage() {
           {/* Right Column: Functional Card */}
           <div className="up-card">
             {submitting ? (
-              <div className="up-analyze-container">
-                <div className="up-spinner" />
-                <div className="up-analyze-title">
-                  Running ATS parseability check...
-                </div>
-                <div className="up-analyze-desc">
-                  This takes about 5 seconds. Do not refresh the page.
-                </div>
-              </div>
+              <AnalysisStepper tier={1} />
             ) : (
               <div className="up-form-content">
                 {/* Resume Upload Card (Required) */}

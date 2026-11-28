@@ -35,8 +35,8 @@ const TOOLS = [
   {
     id: "ats-check",
     icon: <CheckCircleIcon />,
-    title: "Free ATS Check",
-    subtitle: "Score your resume in 30 seconds",
+    title: "Parseability Check",
+    subtitle: "Check if ATS software can read your resume in 30 seconds",
     path: "/upload",
     enabled: true,
   },

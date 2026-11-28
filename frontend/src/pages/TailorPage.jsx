@@ -46,7 +46,6 @@ export default function TailorPage() {
   const [path, setPath] = useState("check-fit");
   const [submittingTailor, setSubmittingTailor] = useState(false);
   const [sessionId, setSessionId] = useState(null);
-  const [loaderStepIdx, setLoaderStepIdx] = useState(0);
   const fileInputJdRef = useRef(null);
 
   // Restore draft on mount if applicable
@@ -59,20 +58,6 @@ export default function TailorPage() {
       clearDraft();
     }
   }, [draftSourcePath, location.pathname, draftResumeFile, draftJobTitle, draftJobDescription, draftMode, clearDraft]);
-
-  // Timed state cycle for perceived tailoring progress messages
-  useEffect(() => {
-    let interval;
-    if (submittingTailor) {
-      setLoaderStepIdx(0);
-      interval = setInterval(() => {
-        setLoaderStepIdx((prev) => (prev < 4 ? prev + 1 : prev));
-      }, 5000); // 5 seconds per step, total ~25 seconds
-    } else {
-      setLoaderStepIdx(0);
-    }
-    return () => clearInterval(interval);
-  }, [submittingTailor]);
 
   const requiredMet = path === "check-fit"
     ? Boolean(jobTitle) && Boolean(file)
@@ -230,7 +215,7 @@ export default function TailorPage() {
             </div>
 
             {submittingTailor ? (
-              <TailoringLoader loaderStepIdx={loaderStepIdx} />
+              <TailoringLoader />
             ) : result.tailoredData ? (
               <TailoredResumeResult
                 result={result}

@@ -1,4 +1,5 @@
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, Depends, HTTPException, status, Request
+from limiter import limiter
 from sqlalchemy.orm import Session
 from sqlalchemy import func, text, Integer, cast, Date
 from typing import List, Optional
@@ -82,7 +83,9 @@ class UserStatsResponse(BaseModel):
 # =========================
 
 @router.get("/generate", response_model=List[QuizQuestionClientResponse])
+@limiter.limit("20/hour")
 async def generate_quiz(
+    request: Request,
     category: str,
     difficulty: str,
     count: int = 5,
@@ -289,7 +292,9 @@ Rules:
 
 
 @router.post("/subject-quiz", response_model=List[QuizQuestionClientResponse])
+@limiter.limit("20/hour")
 async def create_subject_quiz(
+    request: Request,
     request_data: SubjectQuizRequest,
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db)
@@ -529,6 +534,17 @@ async def get_session_results(
     )
 
 
+def _mask_email(email: str) -> str:
+    if not email or "@" not in email:
+        return email
+    local_part, domain = email.split("@", 1)
+    if len(local_part) <= 2:
+        masked_local = (local_part[:1] if local_part else "") + "***"
+    else:
+        masked_local = local_part[:2] + "***"
+    return f"{masked_local}@{domain}"
+
+
 @router.get("/leaderboard", response_model=List[LeaderboardItem])
 async def get_leaderboard(db: Session = Depends(get_db)):
     """Returns top 10 users by total correct answers and average time"""
@@ -546,7 +562,7 @@ async def get_leaderboard(db: Session = Depends(get_db)):
     for rank, row in enumerate(results, start=1):
         leaderboard.append(LeaderboardItem(
             rank=rank,
-            email=row.email,
+            email=_mask_email(row.email),
             correct_count=row.correct_count or 0,
             avg_time=round(float(row.avg_time or 0), 1)
         ))

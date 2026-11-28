@@ -14,10 +14,12 @@ AI interviewer that:
 import json
 import os
 import time
+import logging
 from dotenv import load_dotenv
 from services.llm_service import _call_openrouter_api, MODEL, _clean_json_response
 
 load_dotenv()
+logger = logging.getLogger(__name__)
 
 FALLBACK_EVALUATION = {
     "overall_score": 5,
@@ -126,7 +128,6 @@ def get_next_question(
     ]
     """
 
-    print(f"[DEBUG BACKEND] get_next_question called. candidate_answer: '{candidate_answer[:50]}'")
     # Build the conversation context
     history_text = ""
     for turn in conversation_history:
@@ -188,16 +189,15 @@ CRITICAL CONSTRAINTS:
             hard_timeout=55.0
         )
         content = response.choices[0].message.content
-        print(f"\n=== QUESTION {question_number} DECISION ===\n", content)
         if not content or not content.strip():
-            print("WARNING: LLM returned empty response for get_next_question")
+            logger.warning("LLM returned empty response for get_next_question")
             raise ValueError("Empty response from LLM")
         result = _clean_json_response(content)
         if is_skip and result.get("action") not in ("PIVOT", "CLOSE"):
             result["action"] = "PIVOT"
         return result
     except Exception as e:
-        print(f"Error in get_next_question:", e)
+        logger.error("Error in get_next_question: %s", e)
         return {
             "action": "PIVOT",
             "question": "That's interesting. Can you tell me about another project or technical challenge you faced recently?",
@@ -282,13 +282,12 @@ Provide a comprehensive evaluation. Return ONLY valid JSON:
             hard_timeout=60.0
         )
         content = response.choices[0].message.content
-        print(f"\n=== FINAL EVALUATION ===\n", content)
         
         if not content or not content.strip():
-            print("WARNING: LLM returned empty response for evaluation")
+            logger.warning("LLM returned empty response for evaluation")
             raise ValueError("Empty response from LLM")
             
         return _clean_json_response(content)
     except Exception as e:
-        print(f"Error in evaluate_full_interview: {e}")
+        logger.error("Error in evaluate_full_interview: %s", e)
         return FALLBACK_EVALUATION

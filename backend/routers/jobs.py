@@ -2,12 +2,15 @@ from fastapi import APIRouter, Depends, HTTPException, status
 from sqlalchemy.orm import Session
 from pydantic import BaseModel
 from typing import List
+import logging
 
 from models.database import get_db, ResumeSession
 from routers.auth import get_current_user
 from services.rag_service import store_job_posting, find_matching_jobs
 
 router = APIRouter(prefix="/api/jobs", tags=["jobs"])
+
+logger = logging.getLogger(__name__)
 
 # =========================
 # Pydantic Schemas
@@ -76,6 +79,12 @@ def add_job_posting(
     """
     Add a new job posting description to the vector database pool.
     """
+    if not current_user.is_admin:
+        raise HTTPException(
+            status_code=403,
+            detail="Forbidden: Admin access only"
+        )
+
     title = job.title.strip()
     company = job.company.strip()
     description = job.description.strip()
@@ -131,9 +140,9 @@ def get_job_recommendations(
     try:
         recommendations = find_matching_jobs(session.resume_text, top_k=5)
         if not recommendations:
-            print("[JOBS ROUTER] ChromaDB query succeeded but returned no jobs. Returning fallback jobs.")
+            logger.info("[JOBS ROUTER] ChromaDB query succeeded but returned no jobs. Returning fallback jobs.")
             return FALLBACK_JOBS
         return recommendations
     except Exception as e:
-        print(f"[JOBS ROUTER] Failed to query ChromaDB: {e}. Returning fallback jobs.")
+        logger.warning("[JOBS ROUTER] Failed to query ChromaDB: %s. Returning fallback jobs.", e)
         return FALLBACK_JOBS

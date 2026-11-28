@@ -51,6 +51,14 @@ export default function InterviewPrep() {
   const [submitting, setSubmitting] = useState(false);
   const [attempted, setAttempted] = useState(false);
   const [errorMsg, setErrorMsg] = useState("");
+  const [loaderStepIdx, setLoaderStepIdx] = useState(0);
+
+  const loaderSteps = [
+    "Extracting and analyzing resume achievements...",
+    "Benchmarking qualifications against target role...",
+    "Generating tailored interview questions...",
+    "Initializing conversational AI interviewer session..."
+  ];
 
   const fileInputJdRef = useRef(null);
 
@@ -63,6 +71,20 @@ export default function InterviewPrep() {
       clearDraft();
     }
   }, [draftSourcePath, location.pathname, draftResumeFile, draftJobTitle, draftJobDescription, clearDraft]);
+
+  // Timed state cycle for perceived interview prep progress messages
+  useEffect(() => {
+    let interval;
+    if (submitting) {
+      setLoaderStepIdx(0);
+      interval = setInterval(() => {
+        setLoaderStepIdx((prev) => (prev < loaderSteps.length - 1 ? prev + 1 : prev));
+      }, 10000);
+    } else {
+      setLoaderStepIdx(0);
+    }
+    return () => clearInterval(interval);
+  }, [submitting, loaderSteps.length]);
 
   const handleSubmit = async () => {
     setAttempted(true);
@@ -130,10 +152,26 @@ export default function InterviewPrep() {
             </div>
 
             {submitting ? (
-              <div className="ip-loader">
+              <div className="ip-loader" style={{ padding: "40px 20px" }}>
                 <span className="ip-spinner" />
-                <h3 className="ip-loader-title">Generating Custom Interview...</h3>
-                <p className="ip-loader-subtitle">We are extracting your resume details and preparing the AI interviewer. This will take about 10 seconds.</p>
+                <h3 className="ip-loader-title" style={{ marginTop: "16px" }}>Preparing Your Interview...</h3>
+                <p className="ip-loader-subtitle" style={{ maxWidth: "440px", margin: "8px auto 20px", lineHeight: "1.5" }}>
+                  Analyzing qualifications & preparing interview questions — this takes about 30–45 seconds on free-tier AI models. Thanks for your patience!
+                </p>
+                <div style={{ width: "100%", maxWidth: "340px", margin: "0 auto 16px", background: "var(--v-border, #e2e8f0)", height: "6px", borderRadius: "999px", overflow: "hidden" }}>
+                  <div 
+                    style={{ 
+                      width: `${Math.min(((loaderStepIdx + 1) / loaderSteps.length) * 100, 95)}%`, 
+                      height: "100%", 
+                      background: "linear-gradient(90deg, #3b82f6, #6366f1)", 
+                      borderRadius: "999px", 
+                      transition: "width 1s ease-out" 
+                    }} 
+                  />
+                </div>
+                <div className="text-xs font-semibold uppercase tracking-wider text-indigo-600 dark:text-indigo-400 animate-pulse min-h-[1.5rem]">
+                  {loaderSteps[loaderStepIdx]}
+                </div>
               </div>
             ) : (
               <div className="ip-form-content">

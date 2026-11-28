@@ -80,7 +80,7 @@ export const uploadAndScore = async (resumeFile, jobTitle, jobDescription = '', 
     `/api/resume/upload-and-score?generate_questions=${generateQuestions}`,
     formData,
     {
-      timeout: 60000,
+      timeout: 120000,
     }
   );
 
@@ -97,6 +97,13 @@ export const uploadAndAtsCheck = async (resumeFile, sessionId = 0) => {
     formData
   );
 
+  return response.data;
+};
+
+export const runContentAnalysis = async (sessionId) => {
+  const response = await client.post(
+    `/api/resume/session/${sessionId}/content-analysis`
+  );
   return response.data;
 };
 
@@ -339,7 +346,7 @@ export const tailorForJD = async (sessionId, jobDescription, jobTitle = null) =>
     job_description: jobDescription,
     job_title: jobTitle,
   }, {
-    timeout: 70000,
+    timeout: 120000,
   });
   return response.data;
 };

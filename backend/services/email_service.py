@@ -1,8 +1,11 @@
 import os
 import smtplib
+import logging
 from email.mime.text import MIMEText
 from email.mime.multipart import MIMEMultipart
 from services.llm_service import client, MODEL
+
+logger = logging.getLogger(__name__)
 
 # Load settings from environment
 SMTP_HOST = os.getenv("SMTP_HOST", "localhost")
@@ -32,9 +35,9 @@ def send_email(to_email: str, subject: str, html_content: str):
             
         server.sendmail(SMTP_FROM_EMAIL, to_email, msg.as_string())
         server.quit()
-        print(f"[EmailService] Successfully sent email to {to_email}")
+        logger.info("[EmailService] Successfully sent email to %s", to_email)
     except Exception as e:
-        print(f"[EmailService] Error sending email to {to_email}: {e}")
+        logger.error("[EmailService] Error sending email to %s: %s", to_email, e)
 
 def send_welcome_email(user_email: str):
     """
@@ -80,7 +83,7 @@ Example: "Challenge: Implement a function to find the longest palindromic substr
         )
         return response.choices[0].message.content.strip()
     except Exception as e:
-        print("[EmailService] Error generating LLM quiz challenge:", e)
+        logger.error("[EmailService] Error generating LLM quiz challenge: %s", e)
         return "Challenge: Write a function to check if a binary tree is symmetric. Think about how to compare left and right subtrees recursively!"
 
 def send_weekly_digest(user_email: str, stats: dict):

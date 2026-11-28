@@ -10,18 +10,25 @@ from sqlalchemy import (
     Boolean
 )
 from sqlalchemy.orm import declarative_base, sessionmaker, relationship
-from datetime import datetime
+from datetime import datetime, timezone
 from sqlalchemy import text
 import os
+from pathlib import Path
+from dotenv import load_dotenv
+
+_backend_env = Path(__file__).resolve().parent.parent / ".env"
+load_dotenv(_backend_env if _backend_env.exists() else None)
 
 # SQLite database
 
 DATABASE_URL = os.getenv("DATABASE_URL", "sqlite:///./resumedb.db")
 
+connect_args = {"check_same_thread": False} if DATABASE_URL.startswith("sqlite") else {}
+
 # Create database engine
 engine = create_engine(
     DATABASE_URL,
-    connect_args={"check_same_thread": False}
+    connect_args=connect_args
 )
 
 # Session factory
@@ -43,7 +50,7 @@ class User(Base):
     id = Column(Integer, primary_key=True, index=True)
     email = Column(String, unique=True, index=True, nullable=False)
     hashed_password = Column(String, nullable=False)
-    created_at = Column(DateTime, default=datetime.utcnow)
+    created_at = Column(DateTime, default=lambda: datetime.now(timezone.utc))
     is_admin = Column(Boolean, default=False)
     email_notifications_enabled = Column(Boolean, default=True)
 
@@ -62,7 +69,8 @@ class ResumeSession(Base):
 
     user_id = Column(
         Integer,
-        ForeignKey("users.id")
+        ForeignKey("users.id"),
+        index=True
     )
 
     version = Column(Integer, default=1)
@@ -92,11 +100,15 @@ class ResumeSession(Base):
     layout_issues = Column(Text, nullable=True)
     overall_pass = Column(Boolean, nullable=True)
     suggestions = Column(Text, nullable=True)
+    ats_score = Column(Integer, nullable=True)
+    content_score = Column(Integer, nullable=True)
+    summary_critique = Column(Text, nullable=True)
+    content_issues = Column(Text, nullable=True)
     jd_used = Column(Boolean, default=True, nullable=True)
 
     created_at = Column(
         DateTime,
-        default=datetime.utcnow
+        default=lambda: datetime.now(timezone.utc)
     )
 
     user = relationship(
@@ -119,7 +131,8 @@ class InterviewQuestion(Base):
 
     session_id = Column(
         Integer,
-        ForeignKey("resume_sessions.id")
+        ForeignKey("resume_sessions.id"),
+        index=True
     )
 
     question_text = Column(Text)
@@ -145,14 +158,14 @@ class TailoredResume(Base):
     __tablename__ = "tailored_resumes"
 
     id = Column(Integer, primary_key=True, index=True)
-    session_id = Column(Integer, ForeignKey("resume_sessions.id"))
+    session_id = Column(Integer, ForeignKey("resume_sessions.id"), index=True)
     job_title = Column(String, nullable=True)
     job_description = Column(Text)
     resume_data = Column(Text)          # JSON blob: the tailored resume structure
     matched_keywords = Column(Text)     # JSON list
     missing_keywords = Column(Text)     # JSON list
     tailoring_note = Column(Text)
-    created_at = Column(DateTime, default=datetime.utcnow)
+    created_at = Column(DateTime, default=lambda: datetime.now(timezone.utc))
     jd_used = Column(Boolean, default=True, nullable=True)
 
     session = relationship("ResumeSession")
@@ -162,7 +175,7 @@ class ConversationTurn(Base):
     __tablename__ = "conversation_turns"
 
     id           = Column(Integer, primary_key=True, index=True)
-    session_id   = Column(Integer, ForeignKey("resume_sessions.id"))
+    session_id   = Column(Integer, ForeignKey("resume_sessions.id"), index=True)
     role         = Column(String)        # 'interviewer' | 'candidate'
     content      = Column(Text)          # the message text
     topic        = Column(String, nullable=True)
@@ -170,7 +183,7 @@ class ConversationTurn(Base):
     difficulty   = Column(String, nullable=True)
     action       = Column(String, nullable=True)  # FOLLOW_UP | PROBE | PIVOT | CLOSE
     answer_score = Column(Float, nullable=True)
-    created_at   = Column(DateTime, default=datetime.utcnow)
+    created_at   = Column(DateTime, default=lambda: datetime.now(timezone.utc))
 
 
 def get_db():
@@ -200,6 +213,18 @@ def create_tables():
     if 'parent_session_id' not in columns:
         with engine.begin() as conn:
             conn.execute(text("ALTER TABLE resume_sessions ADD COLUMN parent_session_id INTEGER REFERENCES resume_sessions(id)"))
+    if 'ats_score' not in columns:
+        with engine.begin() as conn:
+            conn.execute(text("ALTER TABLE resume_sessions ADD COLUMN ats_score INTEGER"))
+    if 'content_score' not in columns:
+        with engine.begin() as conn:
+            conn.execute(text("ALTER TABLE resume_sessions ADD COLUMN content_score INTEGER"))
+    if 'summary_critique' not in columns:
+        with engine.begin() as conn:
+            conn.execute(text("ALTER TABLE resume_sessions ADD COLUMN summary_critique TEXT"))
+    if 'content_issues' not in columns:
+        with engine.begin() as conn:
+            conn.execute(text("ALTER TABLE resume_sessions ADD COLUMN content_issues TEXT"))
     q_columns = [col['name'] for col in inspector.get_columns('interview_questions')]
     if 'strengths' not in q_columns:
         with engine.begin() as conn:

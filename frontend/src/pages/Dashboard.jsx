@@ -1,8 +1,69 @@
 import { useParams, useLocation, useNavigate } from 'react-router-dom';
 import { RadialBarChart, RadialBar, PolarAngleAxis } from 'recharts';
-import { prepareInterview, getSession, getJobRecommendations, addJobPosting, downloadFixedResume } from '../api/client';
+import { prepareInterview, getSession, getJobRecommendations, addJobPosting, downloadFixedResume, runContentAnalysis } from '../api/client';
 import { useState, useEffect } from 'react';
 import AtsCheckResult from '../components/AtsCheckResult';
+import ContentAnalysisResult from '../components/ContentAnalysisResult';
+import AnalysisStepper from '../components/AnalysisStepper';
+
+function AtsDashboardView({ atsData, activeSessionId }) {
+  const [contentLoading, setContentLoading] = useState(false);
+  const [contentData, setContentData] = useState(null);
+  const [contentError, setContentError] = useState('');
+
+  const handleRunDeepAnalysis = async () => {
+    const validDataId = atsData?.session_id && atsData.session_id !== 0 ? atsData.session_id : null;
+    const validActiveId = activeSessionId && activeSessionId !== "0" && activeSessionId !== 0 ? activeSessionId : null;
+    const targetId = validDataId || validActiveId;
+
+    if (!targetId) {
+      setContentError("No valid session found to analyze.");
+      return;
+    }
+    setContentLoading(true);
+    setContentError('');
+    try {
+      const res = await runContentAnalysis(targetId);
+      setContentData(res);
+    } catch (err) {
+      console.error("Deep Content Analysis error:", err);
+      setContentError(err.response?.data?.detail || err.message || "Failed to run content analysis.");
+    } finally {
+      setContentLoading(false);
+    }
+  };
+
+  if (contentLoading) {
+    return (
+      <div className="py-8">
+        <AnalysisStepper tier={2} />
+      </div>
+    );
+  }
+
+  if (contentData) {
+    return (
+      <ContentAnalysisResult
+        data={contentData}
+        parseabilityScore={atsData?.ats_score}
+      />
+    );
+  }
+
+  return (
+    <>
+      <AtsCheckResult
+        data={atsData}
+        onRunContentAnalysis={handleRunDeepAnalysis}
+      />
+      {contentError && (
+        <p className="text-red-500 text-xs font-semibold text-center mt-3">
+          {contentError}
+        </p>
+      )}
+    </>
+  );
+}
 
 function ScoreGauge({ score }) {
   const color =
@@ -118,7 +179,7 @@ export default function Dashboard() {
         </div>
       );
     }
-    return <AtsCheckResult data={atsData} />;
+    return <AtsDashboardView atsData={atsData} activeSessionId={sessionId} />;
   }
 
   const [preparing, setPreparing] = useState(false);

@@ -8,10 +8,12 @@ import httpx
 from fastapi import HTTPException
 from datetime import datetime
 
+from pathlib import Path
 from dotenv import load_dotenv
 from openai import OpenAI
 
-load_dotenv()
+_backend_env = Path(__file__).resolve().parent.parent / ".env"
+load_dotenv(_backend_env if _backend_env.exists() else None)
 
 API_KEY = os.getenv("OPENROUTER_API_KEY")
 
@@ -46,7 +48,8 @@ def _call_openrouter_api(
     max_tokens: int = None,
     response_format: dict = None,
     model: str = None,
-    hard_timeout: float = 45.0
+    hard_timeout: float = 45.0,
+    max_retries: int = 2
 ):
     import os
     measure_llm = os.getenv("MEASURE_LLM") == "true"
@@ -60,7 +63,6 @@ def _call_openrouter_api(
                 break
         start_time = time.time()
 
-    max_retries = 2
     for attempt in range(max_retries):
         try:
             extra_args = {}
@@ -110,8 +112,7 @@ def _call_openrouter_api(
                     "time_taken": elapsed
                 })
                 
-                print(f"[MEASURE_LLM] Caller: {caller_name} | Prompt Tokens: {prompt_tokens} | Completion Tokens: {completion_tokens} | Time: {elapsed:.2f}s")
-                logger.info(f"[MEASURE_LLM] Caller: {caller_name} | Prompt Tokens: {prompt_tokens} | Completion Tokens: {completion_tokens} | Time: {elapsed:.2f}s")
+                logger.info("[MEASURE_LLM] Caller: %s | Prompt Tokens: %s | Completion Tokens: %s | Time: %.2fs", caller_name, prompt_tokens, completion_tokens, elapsed)
                 
             return response
         except openai.RateLimitError as re:
@@ -382,14 +383,10 @@ def score_resume(resume_text: str, job_title: str, job_description: str = "") ->
     if original_jd:
         if not is_valid_job_description(original_jd):
             logger.info("Job description was rejected as invalid/gibberish. Falling back to title-only scoring.")
-            print("[INFO] Job description was rejected as invalid/gibberish. Falling back to title-only scoring.")
             job_description = ""
             jd_used = False
 
     job_context = _job_context_block(job_title, job_description)
-
-    print("\n[DIAGNOSTIC] Job context block:\n", job_context)
-    print("[DIAGNOSTIC] --------------------------------------------------\n")
 
     current_date = datetime.now().strftime("%B %d, %Y")
 
@@ -460,12 +457,6 @@ RESUME:
 """
 
     try:
-        try:
-            print("\n[DIAGNOSTIC] LLM Prompt content:\n", prompt.encode('ascii', errors='replace').decode('ascii'))
-        except Exception as pe:
-            print(f"[DIAGNOSTIC] Could not print prompt content: {pe}")
-        print("[DIAGNOSTIC] --------------------------------------------------\n")
-        
         response = _call_openrouter_api(
             messages=[
                 {
@@ -479,13 +470,6 @@ RESUME:
         )
 
         content = response.choices[0].message.content
-
-        print("\n===== RESUME SCORE RAW =====")
-        try:
-            print(content.encode('ascii', errors='replace').decode('ascii'))
-        except Exception as ce:
-            print("Could not print raw content:", ce)
-        print("============================\n")
 
         result = _clean_json_response(content)
 
@@ -526,8 +510,7 @@ RESUME:
                 
                 if len(clean_quoted) > 1:
                     if clean_quoted.lower() not in resume_text.lower():
-                        print(f"[WARNING] Dropping fabricated mistake: {repr(mistake)} (quoted text '{clean_quoted}' not found in resume)")
-                        logger.warning(f"Dropping fabricated mistake: {repr(mistake)} (quoted text '{clean_quoted}' not found in resume)")
+                        logger.warning("Dropping fabricated mistake: %r (quoted text '%s' not found in resume)", mistake, clean_quoted)
                         continue
             
             cleaned_mistakes.append(mistake)
@@ -538,8 +521,7 @@ RESUME:
 
     except Exception as e:
         if original_jd:
-            logger.warning(f"First LLM attempt failed with JD. Retrying without JD (title-only). Error: {e}")
-            print(f"[WARNING] First LLM attempt failed with JD. Retrying without JD (title-only). Error: {e}")
+            logger.warning("First LLM attempt failed with JD. Retrying without JD (title-only). Error: %s", e)
             retry_result = score_resume(resume_text, job_title, job_description="")
             retry_result["jd_used"] = False
             return retry_result
@@ -611,14 +593,12 @@ RESUME:
                 }
             ],
             temperature=0.5,
-            timeout=25.0,
+            timeout=45.0,
+            hard_timeout=55.0,
+            max_retries=1
         )
 
         content = response.choices[0].message.content
-
-        print("\n===== QUESTIONS RAW =====")
-        print(content)
-        print("=========================\n")
 
         questions = _clean_json_response(content)
 
@@ -644,7 +624,7 @@ RESUME:
 
     except Exception as e:
 
-        print("QUESTION GENERATION ERROR:", e)
+        logger.error("QUESTION GENERATION ERROR: %s", e)
 
         return [
             {
@@ -721,10 +701,6 @@ JOB CONTEXT:
 
         content = response.choices[0].message.content
 
-        print("\n===== ANSWER FEEDBACK RAW =====")
-        print(content)
-        print("===============================\n")
-
         result = _clean_json_response(content)
 
         result.setdefault("answer_score", 0)
@@ -736,7 +712,7 @@ JOB CONTEXT:
 
     except Exception as e:
 
-        print("ANSWER EVALUATION ERROR:", e)
+        logger.error("ANSWER EVALUATION ERROR: %s", e)
 
         return {
             "answer_score": 0,
@@ -811,10 +787,6 @@ INTERVIEW HISTORY:
 
         content = response.choices[0].message.content
 
-        print("\n===== CONVERSATIONAL NEXT STEP RAW =====")
-        print(content)
-        print("========================================\n")
-
         result = _clean_json_response(content)
         done = result.get("done", False)
         next_q = result.get("next_question")
@@ -832,7 +804,7 @@ INTERVIEW HISTORY:
         }
 
     except Exception as e:
-        print("CONVERSATIONAL NEXT QUESTION ERROR:", e)
+        logger.error("CONVERSATIONAL NEXT QUESTION ERROR: %s", e)
         return {"done": True, "next_question": None}
 
 
@@ -974,13 +946,6 @@ ORIGINAL RESUME TEXT:
 
         content = response.choices[0].message.content
 
-        print("\n===== RESUME REWRITE RAW =====")
-        try:
-            print(content)
-        except UnicodeEncodeError:
-            print(content.encode('ascii', errors='replace').decode('ascii'))
-        print("===============================\n")
-
         result = _clean_json_response(content)
 
         result.setdefault("full_name", "")
@@ -1002,7 +967,7 @@ ORIGINAL RESUME TEXT:
         return result
 
     except Exception as e:
-        print("RESUME REWRITE ERROR:", e)
+        logger.exception("RESUME REWRITE ERROR: %s", e)
         raise
 
 
@@ -1020,7 +985,6 @@ def tailor_resume_for_jd(resume_text: str, job_title: str, job_description: str)
     if original_jd:
         if not is_valid_job_description(original_jd):
             logger.info("Job description was rejected as invalid/gibberish in tailoring. Falling back to title-only.")
-            print("[INFO] Job description was rejected as invalid/gibberish in tailoring. Falling back to title-only.")
             job_description = ""
             jd_used = False
 
@@ -1092,8 +1056,9 @@ ORIGINAL RESUME TEXT:
         response = _call_openrouter_api(
             messages=[{"role": "user", "content": prompt}],
             temperature=0.2,
-            timeout=55.0,
-            hard_timeout=60.0
+            timeout=100.0,
+            hard_timeout=110.0,
+            max_retries=1
         )
         content = response.choices[0].message.content
         result = _clean_json_response(content)
@@ -1117,14 +1082,19 @@ ORIGINAL RESUME TEXT:
         result["jd_used"] = jd_used
         return result
     except Exception as e:
-        if original_jd:
-            logger.warning(f"First LLM attempt for tailoring failed with JD. Retrying without JD (title-only). Error: {e}")
-            print(f"[WARNING] First LLM attempt for tailoring failed with JD. Retrying without JD (title-only). Error: {e}")
+        is_timeout_or_quota = (
+            isinstance(e, (HTTPException, DailyQuotaExceededError)) or
+            "timed out" in str(e).lower() or
+            "timeout" in str(e).lower() or
+            (isinstance(e, HTTPException) and e.status_code in (504, 429, 503))
+        )
+        if original_jd and not is_timeout_or_quota:
+            logger.warning("First LLM attempt for tailoring failed with JD (non-timeout error). Retrying without JD (title-only). Error: %s", e)
             retry_result = tailor_resume_for_jd(resume_text, job_title, job_description="")
             retry_result["jd_used"] = False
             return retry_result
         else:
-            print("TAILOR FOR JD ERROR:", e)
+            logger.exception("TAILOR FOR JD ERROR: %s", e)
             raise
 
 
@@ -1173,7 +1143,8 @@ def check_ats_parseability(file_bytes: bytes) -> dict:
                     "contact_info_found": False,
                     "layout_issues": layout_issues,
                     "overall_pass": False,
-                    "suggestions": suggestions
+                    "suggestions": suggestions,
+                    "ats_score": 0
                 }
 
             # 2. Layout check: detect multi-column or table layouts
@@ -1220,7 +1191,7 @@ def check_ats_parseability(file_bytes: bytes) -> dict:
                 suggestions.append("Suggestion: Check for potential character corruption or font encoding issues (e.g. U+FFFD / replacement characters). Make sure to export your PDF using standard fonts like Arial or Calibri.")
 
     except Exception as e:
-        print(f"Error in check_ats_parseability PyMuPDF: {e}")
+        logger.error("Error in check_ats_parseability PyMuPDF: %s", e)
         is_parseable = False
         overall_pass = False
         layout_issues.append("Could not parse PDF file structure.")
@@ -1231,7 +1202,8 @@ def check_ats_parseability(file_bytes: bytes) -> dict:
             "contact_info_found": False,
             "layout_issues": layout_issues,
             "overall_pass": False,
-            "suggestions": suggestions
+            "suggestions": suggestions,
+            "ats_score": 0
         }
 
     # Clean text for regex checks
@@ -1285,8 +1257,38 @@ def check_ats_parseability(file_bytes: bytes) -> dict:
         layout_issues.append("Excessively dense paragraphs of text detected.")
         suggestions.append("Break down long paragraphs (over 800 characters) into concise bullet points to make them easier to parse.")
 
-    if layout_issues:
-        overall_pass = False
+    # Calculate weighted 0-100 ATS Score
+    # 1. File Type & Text Extractability: 30 pts max
+    score_file_type = 30 if is_parseable else 0
+
+    # 2. Contact Details Found: 15 pts max
+    score_contact_info = 15 if contact_info_found else 0
+
+    # 3. Standard Section Headings: 20 pts max (5 pts per detected section)
+    score_sections = min(20, len(sections_detected) * 5)
+
+    # 4. Layout, Column & Font Sanity: 20 pts max
+    # Full pass = 20 pts, Single column with font warning = 10 pts (50%), Multi-column = 0 pts
+    if multi_column:
+        score_layout_font = 0
+    elif encoding_issue:
+        score_layout_font = 10
+    else:
+        score_layout_font = 20
+
+    # 5. Bullet & Structure Sanity: 15 pts max
+    # Full pass = 15 pts, 1 issue (missing bullets OR dense text) = 7.5 pts, 2 issues = 0 pts
+    bullet_issue = (not has_bullets and len(lines_with_bullets) < 3)
+    if bullet_issue and dense_paragraphs:
+        score_bullet_structure = 0
+    elif bullet_issue or dense_paragraphs:
+        score_bullet_structure = 7.5
+    else:
+        score_bullet_structure = 15
+
+    total_score = score_file_type + score_contact_info + score_sections + score_layout_font + score_bullet_structure
+    ats_score = max(0, min(100, int(round(total_score))))
+    overall_pass = ats_score >= 80
 
     return {
         "is_parseable": is_parseable,
@@ -1294,7 +1296,89 @@ def check_ats_parseability(file_bytes: bytes) -> dict:
         "contact_info_found": contact_info_found,
         "layout_issues": layout_issues,
         "overall_pass": overall_pass,
-        "suggestions": suggestions
+        "suggestions": suggestions,
+        "ats_score": ats_score
     }
+
+
+def analyze_resume_content(resume_text: str) -> dict:
+    """
+    Performs LLM-based Tier 2 Deep Content Analysis evaluating:
+    - Summary strength & executive clarity
+    - Weak/vague sentence phrasing & passive voice
+    - Missing quantifiable impact/metrics
+    - Actionable, high-impact rewrite suggestions per flagged issue
+    Validates exact quote grounding against original resume text.
+    """
+    prompt = f"""You are an expert executive resume reviewer and ATS content quality auditor.
+Analyze the following resume text strictly for writing quality, impact, bullet strength, and clarity.
+
+CRITICAL GROUNDING INSTRUCTION:
+- Every flagged issue MUST include a "quote" field containing an EXACT, VERBATIM phrase or sentence from the candidate's resume.
+- NEVER invent, paraphrase, or hallucinate quoted text in the "quote" field. If a quote does not appear character-for-character in the resume text, it will be automatically rejected.
+
+EVALUATION CRITERIA:
+1. Summary Strength & Executive Clarity: Is the professional summary/objective compelling, concise, and targeted?
+2. Weak/Vague Phrasing: Identify passive phrasing, weak verbs ("responsible for", "assisted with", "helped out"), filler words, or vague assertions.
+3. Missing Quantifiable Impact: Identify bullet points that describe tasks without measurable outcomes, numbers, percentages, dollar values, or metrics.
+4. Actionable Rewrites: For each flagged issue, provide a high-impact, concrete rewrite suggestion.
+
+Respond ONLY with a valid JSON object strictly matching this schema:
+{{
+  "content_score": <integer 0-100 indicating content quality & writing impact>,
+  "summary_critique": "<2-3 sentence overview of executive summary strength and overall writing impression>",
+  "flagged_issues": [
+    {{
+      "quote": "<EXACT VERBATIM QUOTE FROM RESUME TEXT>",
+      "category": "<'Weak Phrasing' | 'Missing Metrics' | 'Vague Claim' | 'Passive Voice'>",
+      "explanation": "<1-2 sentence explanation of why this snippet is weak>",
+      "suggested_fix": "<concrete rewritten bullet or phrase demonstrating high impact and active voice>"
+    }}
+  ]
+}}
+
+RESUME TEXT:
+{resume_text}
+"""
+
+    try:
+        response = _call_openrouter_api(
+            messages=[{"role": "user", "content": prompt}],
+            temperature=0.2,
+            timeout=40.0,
+            hard_timeout=55.0
+        )
+        content = response.choices[0].message.content
+        result = _clean_json_response(content)
+
+        result.setdefault("content_score", 70)
+        result.setdefault("summary_critique", "Resume content analyzed.")
+        result.setdefault("flagged_issues", [])
+
+        # Validate verbatim quote grounding against resume_text
+        valid_issues = []
+        for issue in result.get("flagged_issues", []):
+            if isinstance(issue, dict):
+                quote = str(issue.get("quote", "")).strip()
+                if (quote.startswith('"') and quote.endswith('"')) or (quote.startswith("'") and quote.endswith("'")):
+                    quote = quote[1:-1].strip()
+                
+                if quote and len(quote) > 1:
+                    if quote.lower() in resume_text.lower():
+                        issue["quote"] = quote
+                        valid_issues.append(issue)
+                    else:
+                        logger.warning(f"Dropping hallucinated quote in analyze_resume_content: {quote}")
+
+        result["flagged_issues"] = valid_issues
+        return result
+
+    except Exception as e:
+        logger.error(f"Error in analyze_resume_content: {e}")
+        return {
+            "content_score": 65,
+            "summary_critique": "Failed to generate complete deep content audit due to API error. Please try again.",
+            "flagged_issues": []
+        }
 
 

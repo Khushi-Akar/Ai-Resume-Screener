@@ -142,7 +142,7 @@ export default function Home() {
               </div>
             </button>
 
-            {/* Free ATS Check Card */}
+            {/* Parseability Check Card */}
             <button
               onClick={() => navigate('/upload')}
               className="group text-left bg-white dark:bg-gray-800 rounded-3xl border border-gray-200/70 dark:border-gray-700/80 p-8 shadow-md hover:shadow-xl hover:-translate-y-1 hover:border-indigo-500/40 dark:hover:border-indigo-500/40 transition-all duration-300 flex flex-col justify-between h-full cursor-pointer focus:outline-none focus:ring-2 focus:ring-indigo-500"
@@ -152,10 +152,10 @@ export default function Home() {
                   <CheckCircleIcon />
                 </div>
                 <h2 className="text-xl font-extrabold text-gray-900 dark:text-white group-hover:text-indigo-600 dark:group-hover:text-indigo-400 transition-colors">
-                  Free ATS Check
+                  Parseability Check
                 </h2>
                 <p className="text-xs text-gray-500 dark:text-gray-400 mt-2 font-medium leading-relaxed">
-                  Score your resume instantly. Identify structural issues, spell check, find missing keywords, and benchmark against typical ATS standards.
+                  Check if ATS software can correctly read and extract your resume's structure in 30 seconds. Verify layout, font, and section headers instantly.
                 </p>
               </div>
               <div className="mt-8 inline-flex items-center justify-center px-4 py-2.5 rounded-xl text-xs font-bold bg-indigo-600 hover:bg-indigo-700 dark:bg-indigo-500 dark:hover:bg-indigo-600 text-white gap-2 transition-all w-fit shadow-sm shadow-indigo-600/10">

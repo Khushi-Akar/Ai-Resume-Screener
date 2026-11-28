@@ -1,4 +1,5 @@
-from fastapi import APIRouter, Depends, HTTPException, status, BackgroundTasks
+from fastapi import APIRouter, Depends, HTTPException, status, BackgroundTasks, Request
+from limiter import limiter
 from fastapi.security import OAuth2PasswordBearer, OAuth2PasswordRequestForm
 
 from sqlalchemy.orm import Session
@@ -6,6 +7,11 @@ from jose import jwt, JWTError
 from passlib.context import CryptContext
 from datetime import datetime, timedelta
 import os
+from pathlib import Path
+from dotenv import load_dotenv
+
+_backend_env = Path(__file__).resolve().parent.parent / ".env"
+load_dotenv(_backend_env if _backend_env.exists() else None)
 
 from models.database import get_db, User
 from models.schemas import UserCreate, UserResponse, Token
@@ -94,11 +100,19 @@ def get_current_user(
 # =========================
 
 @router.post("/register", response_model=UserResponse)
+@limiter.limit("5/minute")
 async def register(
+    request: Request,
     user_data: UserCreate,
     background_tasks: BackgroundTasks,
     db: Session = Depends(get_db)
 ):
+    password = user_data.password or ""
+    if len(password) < 8 or not any(c.isalpha() for c in password) or not any(c.isdigit() for c in password):
+        raise HTTPException(
+            status_code=400,
+            detail="Password must be at least 8 characters and include a letter and a number"
+        )
 
     email = user_data.email.strip().lower() if user_data.email else ""
     existing = db.query(User).filter(User.email == email).first()
@@ -129,7 +143,9 @@ async def register(
 # =========================
 
 @router.post("/login", response_model=Token)
+@limiter.limit("10/minute")
 async def login(
+    request: Request,
     form_data: OAuth2PasswordRequestForm = Depends(),
     db: Session = Depends(get_db)
 ):

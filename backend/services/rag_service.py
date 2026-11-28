@@ -1,8 +1,29 @@
+import os
+os.environ.setdefault("ANONYMIZED_TELEMETRY", "False")
+
 import chromadb
+from chromadb.config import Settings
 from chromadb.utils import embedding_functions
 from typing import List
 import uuid
 import re
+import logging
+
+logger = logging.getLogger(__name__)
+
+# Compatibility guard for ChromaDB 0.5.3 SQLite metadata decoding of seq_id
+try:
+    import chromadb.segment.impl.metadata.sqlite as chroma_sqlite
+    _orig_decode_seq_id = chroma_sqlite._decode_seq_id
+
+    def _safe_decode_seq_id(seq_id_val):
+        if isinstance(seq_id_val, int):
+            return seq_id_val
+        return _orig_decode_seq_id(seq_id_val)
+
+    chroma_sqlite._decode_seq_id = _safe_decode_seq_id
+except Exception:
+    pass
 
 # =========================
 # CONFIG
@@ -10,7 +31,10 @@ import re
 
 EMBEDDING_MODEL = "all-MiniLM-L6-v2"
 
-chroma_client = chromadb.PersistentClient(path="./chroma_db")
+chroma_client = chromadb.PersistentClient(
+    path="./chroma_db",
+    settings=Settings(anonymized_telemetry=False)
+)
 
 try:
     embedding_fn = embedding_functions.SentenceTransformerEmbeddingFunction(model_name=EMBEDDING_MODEL)
@@ -112,7 +136,7 @@ def retrieve_relevant_context(session_id: int, query: str, n_results: int = 5) -
             embedding_function=embedding_fn
         )
     except Exception as e:
-        print("Collection not found or error:", e)
+        logger.error("Collection not found or error: %s", e)
         return ""
 
     # Improve query quality
@@ -141,7 +165,7 @@ def delete_session_vectors(session_id: int):
     try:
         chroma_client.delete_collection(f"session_{session_id}")
     except Exception as e:
-        print("Delete collection error:", e)
+        logger.error("Delete collection error: %s", e)
 
 
 def get_jobs_collection():
@@ -183,7 +207,7 @@ def find_matching_jobs(resume_text: str, top_k: int = 5) -> List[dict]:
     collection = get_jobs_collection()
     
     # Print the count of jobs in the collection when queried
-    print(f"Jobs in collection when queried: {collection.count()}")
+    logger.debug("Jobs in collection when queried: %s", collection.count())
     
     if collection.count() == 0:
         return []
@@ -237,10 +261,10 @@ def find_matching_jobs(resume_text: str, top_k: int = 5) -> List[dict]:
 def seed_job_postings_if_empty():
     collection = get_jobs_collection()
     if collection.count() >= 5:
-        print("Job postings collection is already seeded. Count:", collection.count())
+        logger.info("Job postings collection is already seeded. Count: %s", collection.count())
         return
         
-    print("Seeding job postings collection with 30 realistic sample JDs...")
+    logger.info("Seeding job postings collection with 30 realistic sample JDs...")
     
     # (title, company, description, location, salary_range, source_url)
     # NOTE: these are illustrative sample postings for demo/dev purposes.
@@ -353,4 +377,4 @@ def seed_job_postings_if_empty():
     for title, company, description, location, salary_range, source_url in sample_jobs:
         store_job_posting(title, company, description, location, salary_range, source_url)
         
-    print(f"Successfully seeded {len(sample_jobs)} job postings.")
+    logger.info("Successfully seeded %s job postings.", len(sample_jobs))

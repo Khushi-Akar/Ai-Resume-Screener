@@ -8,9 +8,14 @@ from models.database import get_db, ResumeSession, InterviewQuestion
 from models.schemas import QuestionResponse, AnswerSubmission, FeedbackResponse
 from services.rag_service import store_resume_in_vector_db, retrieve_relevant_context
 from services.llm_service import evaluate_answer, generate_conversational_next_question, handle_llm_exception
+from routers.auth import get_current_user
 router = APIRouter(prefix="/api/interview", tags=["interview"])
 @router.post("/prepare/{session_id}")
-async def prepare_interview(session_id: int, db: Session = Depends(get_db)):
+async def prepare_interview(
+    session_id: int,
+    db: Session = Depends(get_db),
+    current_user=Depends(get_current_user)
+):
     """
     Store the session's resume + JD in ChromaDB for RAG.
     Call this once before starting the interview.
@@ -18,7 +23,7 @@ async def prepare_interview(session_id: int, db: Session = Depends(get_db)):
     session = db.query(ResumeSession).filter(
         ResumeSession.id == session_id
     ).first()
-    if not session:
+    if not session or session.user_id != current_user.id:
         raise HTTPException(status_code=404, detail="Session not found")
     count = store_resume_in_vector_db(
         session_id,
@@ -27,8 +32,17 @@ async def prepare_interview(session_id: int, db: Session = Depends(get_db)):
     )
     return {"message": f"Stored {count} chunks in vector database", "ready": True}
 @router.get("/questions/{session_id}", response_model=List[QuestionResponse])
-async def get_questions(session_id: int, db: Session = Depends(get_db)):
+async def get_questions(
+    session_id: int,
+    db: Session = Depends(get_db),
+    current_user=Depends(get_current_user)
+):
     """Get all interview questions for a session"""
+    session = db.query(ResumeSession).filter(
+        ResumeSession.id == session_id
+    ).first()
+    if not session or session.user_id != current_user.id:
+        raise HTTPException(status_code=404, detail="Session not found")
     questions = db.query(InterviewQuestion).filter(
         InterviewQuestion.session_id == session_id
     ).all()
@@ -41,7 +55,8 @@ async def get_questions(session_id: int, db: Session = Depends(get_db)):
 @router.post("/submit-answer", response_model=FeedbackResponse)
 async def submit_answer(
     submission: AnswerSubmission,
-    db: Session = Depends(get_db)
+    db: Session = Depends(get_db),
+    current_user=Depends(get_current_user)
 ):
     """
     Submit a spoken answer transcript for AI evaluation.
@@ -53,6 +68,11 @@ async def submit_answer(
         InterviewQuestion.id == submission.question_id
     ).first()
     if not question:
+        raise HTTPException(status_code=404, detail="Question not found")
+    session = db.query(ResumeSession).filter(
+        ResumeSession.id == question.session_id
+    ).first()
+    if not session or session.user_id != current_user.id:
         raise HTTPException(status_code=404, detail="Question not found")
     # Get relevant context from ChromaDB using RAG
     context = retrieve_relevant_context(
@@ -77,11 +97,6 @@ async def submit_answer(
     question.strengths = json.dumps(feedback_data.get("strengths", []))
     question.improvements = json.dumps(feedback_data.get("improvements", []))
     db.commit()
-
-    # Get the session details
-    session = db.query(ResumeSession).filter(ResumeSession.id == question.session_id).first()
-    if not session:
-        raise HTTPException(status_code=404, detail="Session not found")
 
     # Fetch all answered questions so far to build interview history
     answered_questions = db.query(InterviewQuestion).filter(
@@ -150,8 +165,18 @@ async def submit_answer(
         next_question=next_question_response
     )
 @router.get("/session-summary/{session_id}")
-async def get_session_summary(session_id: int, db: Session = Depends(get_db)):
+async def get_session_summary(
+    session_id: int,
+    db: Session = Depends(get_db),
+    current_user=Depends(get_current_user)
+):
     """Get overall interview performance for a session"""
+    session = db.query(ResumeSession).filter(
+        ResumeSession.id == session_id
+    ).first()
+    if not session or session.user_id != current_user.id:
+        raise HTTPException(status_code=404, detail="Session not found")
+
     questions = db.query(InterviewQuestion).filter(
         InterviewQuestion.session_id == session_id,
         InterviewQuestion.answer_score.isnot(None)
@@ -167,7 +192,6 @@ async def get_session_summary(session_id: int, db: Session = Depends(get_db)):
             "questions": []
         }
     
-    session = db.query(ResumeSession).filter(ResumeSession.id == session_id).first()
     missing_skills = json.loads(session.missing_skills or '[]') if session else []
 
     all_strengths = []
@@ -203,11 +227,17 @@ async def get_session_summary(session_id: int, db: Session = Depends(get_db)):
 @router.get("/percentile/{session_id}")
 def get_interview_percentile(
     session_id: int,
-    db: Session = Depends(get_db)
+    db: Session = Depends(get_db),
+    current_user=Depends(get_current_user)
 ):
     """
     Compute interview percentile rank of this session's overall score against all other sessions.
     """
+    session = db.query(ResumeSession).filter(
+        ResumeSession.id == session_id
+    ).first()
+    if not session or session.user_id != current_user.id:
+        raise HTTPException(status_code=404, detail="Session not found")
     # 1. Get target average score (standard or conversational turns)
     target_q_scores = db.query(InterviewQuestion.answer_score).filter(
         InterviewQuestion.session_id == session_id,
@@ -281,4 +311,4 @@ def get_interview_percentile(
         "total_compared": total_compared,
         "comparison_sentence": f"Your answers scored higher than {percentile}% of candidates."
     }
-
+

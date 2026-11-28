@@ -1,11 +1,17 @@
 .env
+*.env
+*.env.*
+backend/.env
+frontend/.env
 venv/
+backend/venv/
 __pycache__/
 *.pyc
 .DS_Store
 node_modules/
 dist/
 backend/chroma_db/
+chroma_db/
 *.db
 project_tree.txt
 lint_output.txt

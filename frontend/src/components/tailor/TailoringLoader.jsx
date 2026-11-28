@@ -1,3 +1,5 @@
+import { useState, useEffect } from "react";
+
 function StepTracker({ currentStep }) {
   return (
     <div className="tj-stepper">
@@ -20,24 +22,40 @@ function StepTracker({ currentStep }) {
 }
 
 export default function TailoringLoader({ mode, loaderStepIdx, stage, path }) {
+  const [internalStepIdx, setInternalStepIdx] = useState(0);
+
   const loaderSteps = [
-    "Reading your resume...",
-    "Matching against job requirements...",
-    "Identifying keyword optimization opportunities...",
-    "Aligning experience descriptions...",
-    "Finalizing tailored content..."
+    "Analyzing job requirements & core competencies...",
+    "Scanning and matching verified resume qualifications...",
+    "Rephrasing & optimizing experience bullets...",
+    "Aligning ATS formatting and keyword density...",
+    "Synthesizing customized summary & skill matrix...",
+    "Finalizing tailored resume structure..."
   ];
 
+  // Cycling secondary message every 15s so it never feels frozen during long AI generation
+  useEffect(() => {
+    const interval = setInterval(() => {
+      setInternalStepIdx((prev) => (prev < loaderSteps.length - 1 ? prev + 1 : prev));
+    }, 15000);
+    return () => clearInterval(interval);
+  }, [loaderSteps.length]);
+
+  const activeIdx = loaderStepIdx !== undefined ? loaderStepIdx : internalStepIdx;
+  const currentStepMessage = loaderSteps[Math.min(activeIdx, loaderSteps.length - 1)] || "Processing tailored resume...";
+  const progressPercent = Math.min(((activeIdx + 1) / loaderSteps.length) * 100, 95);
+
   if (mode === "modal") {
+    const isScoring = path === "check-fit" || stage === "scoring";
     return (
       <>
         <h3 className="tj-modal-headline">
-          {path === "check-fit" ? "Analyzing qualifications" : "Tailoring resume"}
+          {isScoring ? "Analyzing qualifications" : "Tailoring resume"}
         </h3>
         <p className="tj-modal-sub">
-          {path === "check-fit"
+          {isScoring
             ? "We are benchmarking your achievements and calculating your ATS score."
-            : "We are aligning your experience with the target job posting."}
+            : "Tailoring your resume — this can take up to 90 seconds on free-tier AI models, thanks for your patience."}
         </p>
 
         <StepTracker currentStep={2} />
@@ -45,20 +63,28 @@ export default function TailoringLoader({ mode, loaderStepIdx, stage, path }) {
         <div className="tj-analyze-container">
           <div className="tj-spinner" />
           <div className="tj-analyze-title">
-            {stage === "scoring" ? "Analyzing resume qualifications..." : "Tailoring resume for the role..."}
+            {isScoring ? "Analyzing resume qualifications..." : "Tailoring resume for the role..."}
           </div>
           <div className="tj-analyze-desc">
-            This takes about 30 seconds. Do not close this modal or refresh the page.
+            {isScoring
+              ? "This takes about 20-30 seconds. Do not close this modal or refresh the page."
+              : "Comprehensive tailoring can take up to 90 seconds on free-tier AI models. Do not close this modal or refresh the page."}
           </div>
+
+          {!isScoring && (
+            <div className="text-xs font-semibold uppercase tracking-wider text-teal-600 dark:text-teal-400 animate-pulse mt-4">
+              {currentStepMessage}
+            </div>
+          )}
         </div>
       </>
     );
   }
 
-  // Otherwise, render full perceived tailoring progress loader
+  // Full perceived tailoring progress loader
   return (
     <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', minHeight: '55vh', width: '100%' }}>
-      <div className="tj-compact-loader" style={{ padding: '56px 40px', maxWidth: '500px', margin: '0' }}>
+      <div className="tj-compact-loader" style={{ padding: '56px 40px', maxWidth: '520px', margin: '0' }}>
         <div className="mb-6 relative flex items-center justify-center" style={{ width: '80px', height: '80px' }}>
           {/* Outer pulsing ring */}
           <div className="absolute inset-0 rounded-full bg-teal-100/40 dark:bg-teal-900/30 animate-ping" />
@@ -75,21 +101,21 @@ export default function TailoringLoader({ mode, loaderStepIdx, stage, path }) {
         </div>
 
         <div className="tj-analyze-title text-lg" style={{ color: 'var(--v-text)' }}>Tailoring your resume</div>
-        <div className="tj-analyze-desc mb-6" style={{ color: 'var(--v-text-muted)', fontSize: '13.5px', marginTop: 4 }}>
-          Aligning your experiences with target job keywords. This takes about 30 seconds.
+        <div className="tj-analyze-desc mb-6" style={{ color: 'var(--v-text-muted)', fontSize: '13.5px', marginTop: 4, lineHeight: '1.5' }}>
+          Tailoring your resume — this can take up to 90 seconds on free-tier AI models, thanks for your patience.
         </div>
 
         {/* Perceived Progress Bar */}
-        <div className="w-full bg-gray-100 dark:bg-gray-700 h-2 rounded-full overflow-hidden mb-6 relative">
+        <div className="w-full bg-gray-100 dark:bg-gray-700 h-2 rounded-full overflow-hidden mb-5 relative">
           <div 
             className="bg-teal-600 dark:bg-teal-500 h-2 rounded-full transition-all duration-1000 ease-out" 
-            style={{ width: `${(loaderStepIdx + 1) * 20}%` }}
+            style={{ width: `${progressPercent}%` }}
           />
         </div>
 
         {/* Cycling Status Messages */}
-        <div className="text-xs font-semibold uppercase tracking-wider text-teal-600 dark:text-teal-400 animate-pulse">
-          {loaderSteps[loaderStepIdx] || "Processing..."}
+        <div className="text-xs font-semibold uppercase tracking-wider text-teal-600 dark:text-teal-400 animate-pulse min-h-[1.5rem]">
+          {currentStepMessage}
         </div>
       </div>
     </div>

@@ -1,20 +1,22 @@
-from fastapi import APIRouter, UploadFile, File, Form, Depends, HTTPException, Query
+from fastapi import APIRouter, UploadFile, File, Form, Depends, HTTPException, Query, Request
 from fastapi.responses import StreamingResponse
 from sqlalchemy.orm import Session
 import json
 import io
+import logging
 from models.database import TailoredResume 
 from services.llm_service import tailor_resume_for_jd  
 from models.schemas import TailorForJDRequest, TailorForJDResponse 
 
 from routers.auth import get_current_user
+from limiter import limiter
 from models.database import (
     get_db,
     ResumeSession,
     InterviewQuestion
 )
 
-from models.schemas import ScoreResponse, SessionHistoryItem, ATSCheckResponse
+from models.schemas import ScoreResponse, SessionHistoryItem, ATSCheckResponse, ContentAnalysisResponse
 
 from services.pdf_parser import (
     extract_text_from_pdf,
@@ -27,7 +29,9 @@ from services.llm_service import (
     generate_interview_questions,
     rewrite_resume_for_ats,
     handle_llm_exception,
-    check_ats_parseability
+    check_ats_parseability,
+    analyze_resume_content,
+    _executor,
 )
 
 from services.resume_pdf_generator import generate_ats_pdf
@@ -37,12 +41,30 @@ router = APIRouter(
     tags=["resume"]
 )
 
+logger = logging.getLogger(__name__)
+
+
+def validate_uploaded_file(file: UploadFile, file_bytes: bytes):
+    if len(file_bytes) > 5 * 1024 * 1024:
+        raise HTTPException(
+            status_code=413,
+            detail="File too large. Maximum size is 5 MB"
+        )
+    content_type = (file.content_type or "").split(";")[0].strip().lower()
+    if content_type != "application/pdf" or file_bytes[:5] != b"%PDF-":
+        raise HTTPException(
+            status_code=400,
+            detail="Only PDF files are accepted"
+        )
+
 
 @router.post(
     "/upload-and-score",
     response_model=ScoreResponse
 )
+@limiter.limit("10/hour")
 def upload_and_score(
+    request: Request,
     resume: UploadFile = File(...),
     job_title: str = Form(...),
     job_description: str = Form(""),
@@ -70,8 +92,7 @@ def upload_and_score(
     # Read uploaded file
     resume.file.seek(0)
     file_bytes = resume.file.read()
-    print(f"[DEBUG] upload_and_score: len(file_bytes) = {len(file_bytes) if file_bytes is not None else 'None'}")
-    print(f"[DEBUG] upload_and_score: first 8 bytes = {file_bytes[:8]}")
+    validate_uploaded_file(resume, file_bytes)
 
     # Validate PDF
     try:
@@ -89,31 +110,41 @@ def upload_and_score(
     # Extract text
     resume_text = extract_text_from_pdf(file_bytes)
 
-    print("\n[DIAGNOSTIC] Received job_title:", repr(job_title))
-    print("[DIAGNOSTIC] Received job_description:", repr(job_description))
-    print(f"[DIAGNOSTIC] Extracted resume text length: {len(resume_text)}")
-    try:
-        print("[DIAGNOSTIC] Extracted resume text prefix (first 500 chars):\n", resume_text[:500].encode('ascii', errors='replace').decode('ascii'))
-    except Exception as le:
-        print(f"[DIAGNOSTIC] Could not print prefix due to encoding: {le}")
-    print("[DIAGNOSTIC] --------------------------------------------------\n")
-
     if len(resume_text.strip()) < 100:
         raise HTTPException(
             status_code=400,
             detail="Could not extract enough text from PDF"
         )
 
-    # Score resume
-    try:
-        score_data = score_resume(
-            resume_text,
-            job_title,
-            job_description
-        )
+    # Score resume (and generate questions concurrently if requested)
+    if generate_questions:
+        score_future = _executor.submit(score_resume, resume_text, job_title, job_description)
+        questions_future = _executor.submit(generate_interview_questions, resume_text, job_title, job_description, 1)
 
-    except Exception as e:
-        handle_llm_exception(e)
+        # Primary: Wait for score_resume (mandatory)
+        try:
+            score_data = score_future.result()
+        except Exception as e:
+            questions_future.cancel()
+            handle_llm_exception(e)
+
+        # Secondary: Wait for generate_interview_questions (isolated, non-fatal if it fails)
+        questions_data = []
+        try:
+            questions_data = questions_future.result()
+        except Exception as qe:
+            logger.warning("Question generation failed or timed out during upload_and_score: %s", qe)
+            questions_data = []
+    else:
+        try:
+            score_data = score_resume(
+                resume_text,
+                job_title,
+                job_description
+            )
+        except Exception as e:
+            handle_llm_exception(e)
+        questions_data = []
 
     # Calculate skill changes compared to the previous user session
     previous_session = db.query(ResumeSession).filter(
@@ -156,51 +187,37 @@ def upload_and_score(
     db.commit()
     db.refresh(session)
 
-    # Generate interview questions
-    if generate_questions:
+    # Save interview questions if successfully generated
+    if generate_questions and isinstance(questions_data, list) and len(questions_data) > 0:
         try:
-            questions_data = generate_interview_questions(
-                resume_text,
-                job_title,
-                job_description,
-                num_questions=1
-            )
+            for q in questions_data:
+                question_text = str(
+                    q.get("question_text", "")
+                ).strip()
 
-            print("\n===== GENERATED QUESTIONS =====")
-            print(questions_data)
-            print("===============================\n")
+                if not question_text:
+                    logger.warning("Skipping empty question: %s", q)
+                    continue
 
-            if isinstance(questions_data, list):
-
-                for q in questions_data:
-
-                    question_text = str(
-                        q.get("question_text", "")
-                    ).strip()
-
-                    if not question_text:
-                        print("Skipping empty question:", q)
-                        continue
-
-                    question = InterviewQuestion(
-                        session_id=session.id,
-                        question_text=question_text,
-                        category=q.get(
-                            "category",
-                            "technical"
-                        ),
-                        difficulty=q.get(
-                            "difficulty",
-                            "easy"
-                        )
+                question = InterviewQuestion(
+                    session_id=session.id,
+                    question_text=question_text,
+                    category=q.get(
+                        "category",
+                        "technical"
+                    ),
+                    difficulty=q.get(
+                        "difficulty",
+                        "easy"
                     )
+                )
 
-                    db.add(question)
+                db.add(question)
 
-                db.commit()
+            db.commit()
 
         except Exception as e:
-            print("Question generation error:", e)
+            logger.error("Error saving generated questions to database: %s", e)
 
     # Return response
     return ScoreResponse(
@@ -236,8 +253,7 @@ def run_ats_check(
     """
     resume.file.seek(0)
     file_bytes = resume.file.read()
-    print(f"[DEBUG] run_ats_check: len(file_bytes) = {len(file_bytes) if file_bytes is not None else 'None'}")
-    print(f"[DEBUG] run_ats_check: first 8 bytes = {file_bytes[:8]}")
+    validate_uploaded_file(resume, file_bytes)
 
     # Validate PDF
     try:
@@ -266,6 +282,7 @@ def run_ats_check(
             layout_issues=json.dumps(results["layout_issues"]),
             overall_pass=results["overall_pass"],
             suggestions=json.dumps(results["suggestions"]),
+            ats_score=results.get("ats_score", 0),
             version=1
         )
         db.add(session)
@@ -289,6 +306,7 @@ def run_ats_check(
         session.layout_issues = json.dumps(results["layout_issues"])
         session.overall_pass = results["overall_pass"]
         session.suggestions = json.dumps(results["suggestions"])
+        session.ats_score = results.get("ats_score", 0)
 
     db.commit()
     db.refresh(session)
@@ -301,6 +319,56 @@ def run_ats_check(
         layout_issues=results["layout_issues"],
         overall_pass=session.overall_pass,
         suggestions=results["suggestions"],
+        ats_score=session.ats_score if session.ats_score is not None else results.get("ats_score", 0),
+        created_at=session.created_at
+    )
+
+
+@router.post(
+    "/session/{session_id}/content-analysis",
+    response_model=ContentAnalysisResponse
+)
+def run_content_analysis(
+    session_id: int,
+    db: Session = Depends(get_db),
+    current_user=Depends(get_current_user)
+):
+    """
+    Runs LLM-based Tier 2 Deep Content Analysis on a resume session.
+    Evaluates summary clarity, weak phrasing, missing metrics, and provides concrete rewrite fixes.
+    """
+    session = db.query(ResumeSession).filter(
+        ResumeSession.id == session_id,
+        ResumeSession.user_id == current_user.id
+    ).first()
+
+    if not session:
+        raise HTTPException(
+            status_code=404,
+            detail="Session not found"
+        )
+
+    if not session.resume_text or len(session.resume_text.strip()) < 50:
+        raise HTTPException(
+            status_code=400,
+            detail="Resume text is empty or non-extractable."
+        )
+
+    analysis = analyze_resume_content(session.resume_text)
+
+    session.content_score = analysis.get("content_score", 70)
+    session.summary_critique = analysis.get("summary_critique", "")
+    session.content_issues = json.dumps(analysis.get("flagged_issues", []))
+
+    db.commit()
+    db.refresh(session)
+
+    return ContentAnalysisResponse(
+        session_id=session.id,
+        parseability_score=session.ats_score,
+        content_score=session.content_score,
+        summary_critique=session.summary_critique,
+        flagged_issues=analysis.get("flagged_issues", []),
         created_at=session.created_at
     )
 
@@ -357,6 +425,10 @@ def get_session(
         "down_skills": down_skills,
         "mistakes": json.loads(session.mistakes or '[]'),
         "recommendations": json.loads(session.recommendations or '[]'),
+        "ats_score": session.ats_score,
+        "content_score": session.content_score,
+        "summary_critique": session.summary_critique,
+        "content_issues": json.loads(session.content_issues or '[]'),
         "jd_used": getattr(session, "jd_used", True)
     }
 
@@ -678,7 +750,9 @@ def download_fixed_resume(
 
 
 @router.post("/session/{session_id}/tailor-for-jd", response_model=TailorForJDResponse)
+@limiter.limit("10/hour")
 def tailor_for_jd(
+    request: Request,
     session_id: int,
     payload: TailorForJDRequest,
     db: Session = Depends(get_db),
