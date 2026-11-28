@@ -221,23 +221,6 @@ export const getResumeDiff = async (sessionIdA, sessionIdB) => {
   return response.data;
 };
 
-export const getJobRecommendations = async (sessionId) => {
-  const response = await client.get(`/api/jobs/recommendations/${sessionId}`);
-  return response.data;
-};
-
-export const addJobPosting = async (title, company, description, location = "Remote", salaryRange = "Not Specified", sourceUrl = "") => {
-  const response = await client.post('/api/jobs/add', {
-    title,
-    company,
-    description,
-    location,
-    salary_range: salaryRange,
-    source_url: sourceUrl,
-  });
-  return response.data;
-};
-
 export const getAdminAnalytics = async () => {
   const response = await client.get('/api/admin/analytics');
   return response.data;

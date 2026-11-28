@@ -44,19 +44,10 @@ def db_session():
 
 
 @pytest.fixture
-def client(monkeypatch):
+def client():
     """
-    TestClient fixture for FastAPI app in main.py with heavy parts
-    (job seeding, scheduler) monkeypatched out.
+    TestClient fixture for FastAPI app in main.py.
     """
-    import services.rag_service
-    import services.scheduler_service
-    import services.email_service
-
-    monkeypatch.setattr(services.rag_service, "seed_job_postings_if_empty", lambda: None)
-    monkeypatch.setattr(services.scheduler_service, "start_scheduler", lambda: None)
-    monkeypatch.setattr(services.email_service, "send_welcome_email", lambda email: None)
-
     from fastapi.testclient import TestClient
     from limiter import limiter
     from main import app

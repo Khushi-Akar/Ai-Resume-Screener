@@ -27,7 +27,6 @@ def upgrade() -> None:
         sa.Column('hashed_password', sa.String(), nullable=False),
         sa.Column('created_at', sa.DateTime(), nullable=True),
         sa.Column('is_admin', sa.Boolean(), nullable=True),
-        sa.Column('email_notifications_enabled', sa.Boolean(), nullable=True),
         sa.PrimaryKeyConstraint('id')
     )
     op.create_index(op.f('ix_users_email'), 'users', ['email'], unique=True)

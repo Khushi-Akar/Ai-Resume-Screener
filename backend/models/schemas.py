@@ -16,7 +16,6 @@ class UserResponse(BaseModel):
     id: int
     email: str
     created_at: datetime
-    email_notifications_enabled: bool
 
     class Config:
         from_attributes = True

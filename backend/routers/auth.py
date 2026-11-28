@@ -1,4 +1,4 @@
-from fastapi import APIRouter, Depends, HTTPException, status, BackgroundTasks, Request
+from fastapi import APIRouter, Depends, HTTPException, status, Request
 from limiter import limiter
 from fastapi.security import OAuth2PasswordBearer, OAuth2PasswordRequestForm
 
@@ -15,7 +15,6 @@ load_dotenv(_backend_env if _backend_env.exists() else None)
 
 from models.database import get_db, User
 from models.schemas import UserCreate, UserResponse, Token
-from services.email_service import send_welcome_email
 
 router = APIRouter(prefix="/api/auth", tags=["auth"])
 
@@ -104,7 +103,6 @@ def get_current_user(
 async def register(
     request: Request,
     user_data: UserCreate,
-    background_tasks: BackgroundTasks,
     db: Session = Depends(get_db)
 ):
     password = user_data.password or ""
@@ -131,9 +129,6 @@ async def register(
     db.add(user)
     db.commit()
     db.refresh(user)
-
-    # Queue welcome email
-    background_tasks.add_task(send_welcome_email, email)
 
     return user
 
@@ -176,17 +171,3 @@ async def login(
 @router.get("/me", response_model=UserResponse)
 def get_me(current_user=Depends(get_current_user)):
     return current_user
-
-
-@router.post("/preferences")
-def update_preferences(
-    enabled: bool,
-    db: Session = Depends(get_db),
-    current_user=Depends(get_current_user)
-):
-    current_user.email_notifications_enabled = enabled
-    db.commit()
-    return {
-        "status": "success",
-        "email_notifications_enabled": current_user.email_notifications_enabled
-    }

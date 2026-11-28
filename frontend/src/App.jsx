@@ -20,7 +20,6 @@ const Quiz = lazy(() => import('./pages/Quiz'));
 const Leaderboard = lazy(() => import('./pages/Leaderboard'));
 const ResumeHistory = lazy(() => import('./pages/ResumeHistory'));
 const AdminDashboard = lazy(() => import('./pages/AdminDashboard'));
-const Settings = lazy(() => import('./pages/Settings'));
 const Login = lazy(() => import('./pages/Login'));
 const Register = lazy(() => import('./pages/Register'));
 
@@ -96,7 +95,6 @@ function App() {
 
                 {token ? (
                   <>
-                    <a href="/settings" className="text-sm text-gray-600 dark:text-gray-300 hover:text-blue-600 dark:hover:text-blue-400 focus:outline-none focus:ring-2 focus:ring-blue-500 rounded px-1">Settings</a>
                     <button
                       onClick={() => {
                         localStorage.removeItem('authToken');
@@ -141,7 +139,6 @@ function App() {
                   <Route path="/leaderboard" element={<RequireAuth><Leaderboard /></RequireAuth>} />
                   <Route path="/history" element={<RequireAuth><ResumeHistory /></RequireAuth>} />
                   <Route path="/admin" element={<RequireAuth><AdminDashboard /></RequireAuth>} />
-                  <Route path="/settings" element={<RequireAuth><Settings /></RequireAuth>} />
                 </Routes>
               </Suspense>
             </ErrorBoundary>

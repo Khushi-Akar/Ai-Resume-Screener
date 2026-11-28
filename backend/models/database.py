@@ -22,6 +22,8 @@ load_dotenv(_backend_env if _backend_env.exists() else None)
 # SQLite database
 
 DATABASE_URL = os.getenv("DATABASE_URL", "sqlite:///./resumedb.db")
+if DATABASE_URL.startswith("postgres://"):
+    DATABASE_URL = DATABASE_URL.replace("postgres://", "postgresql://", 1)
 
 connect_args = {"check_same_thread": False} if DATABASE_URL.startswith("sqlite") else {}
 
@@ -52,7 +54,6 @@ class User(Base):
     hashed_password = Column(String, nullable=False)
     created_at = Column(DateTime, default=lambda: datetime.now(timezone.utc))
     is_admin = Column(Boolean, default=False)
-    email_notifications_enabled = Column(Boolean, default=True)
 
     sessions = relationship(
         "ResumeSession",
@@ -238,9 +239,6 @@ def create_tables():
     if 'is_admin' not in u_columns:
         with engine.begin() as conn:
             conn.execute(text("ALTER TABLE users ADD COLUMN is_admin BOOLEAN DEFAULT 0"))
-    if 'email_notifications_enabled' not in u_columns:
-        with engine.begin() as conn:
-            conn.execute(text("ALTER TABLE users ADD COLUMN email_notifications_enabled BOOLEAN DEFAULT 1"))
 
     # Migration for quiz_questions table
     qq_columns = [col['name'] for col in inspector.get_columns('quiz_questions')]

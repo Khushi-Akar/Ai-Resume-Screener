@@ -19,7 +19,7 @@ from limiter import limiter
 
 from models.database import create_tables
 
-from routers import resume, interview, auth, conversational_router, quiz, jobs, admin
+from routers import resume, interview, auth, conversational_router, quiz, admin
 import models.quiz_models
 
 
@@ -37,17 +37,6 @@ async def lifespan(app: FastAPI):
 
     create_tables()
     logger.info("Database tables created!")
-    try:
-        from services.rag_service import seed_job_postings_if_empty
-        seed_job_postings_if_empty()
-    except Exception as e:
-        logger.error("Failed to seed job postings: %s", e)
-
-    try:
-        from services.scheduler_service import start_scheduler
-        start_scheduler()
-    except Exception as e:
-        logger.error("Failed to start scheduler: %s", e)
 
     yield
 
@@ -90,7 +79,6 @@ app.include_router(interview.router)
 app.include_router(auth.router)
 app.include_router(conversational_router.router)
 app.include_router(quiz.router)
-app.include_router(jobs.router)
 app.include_router(admin.router)
 
 
