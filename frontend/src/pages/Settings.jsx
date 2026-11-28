@@ -1,4 +1,4 @@
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useCallback } from 'react';
 import client from '../api/client';
 
 export default function Settings() {
@@ -7,13 +7,8 @@ export default function Settings() {
   const [saving, setSaving] = useState(false);
   const [message, setMessage] = useState('');
 
-  useEffect(() => {
-    fetchSettings();
-  }, []);
-
-  const fetchSettings = async () => {
+  const fetchSettings = useCallback(async () => {
     try {
-      setLoading(true);
       const res = await client.get('/api/auth/me');
       setEnabled(res.data.email_notifications_enabled);
     } catch (err) {
@@ -21,7 +16,11 @@ export default function Settings() {
     } finally {
       setLoading(false);
     }
-  };
+  }, []);
+
+  useEffect(() => {
+    fetchSettings();
+  }, [fetchSettings]);
 
   const handleToggle = async (e) => {
     const val = e.target.checked;

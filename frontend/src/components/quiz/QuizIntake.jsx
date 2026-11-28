@@ -1,4 +1,4 @@
-import React, { useState, useRef, useEffect } from 'react';
+import { useState, useRef, useEffect } from 'react';
 import { ChevronDown, BookOpen } from 'lucide-react';
 import JobTitleSelect from '../JobTitleSelect';
 import { getSuggestedSubjects } from '../../api/client';
@@ -13,16 +13,23 @@ export default function QuizIntake({
   onSubmit,
   errorMsg
 }) {
+  const [prevJobTitle, setPrevJobTitle] = useState(jobTitle);
   const [dropdownOpen, setDropdownOpen] = useState(false);
   const [subjects, setSubjects] = useState(DEFAULT_SUBJECTS);
   const [loadingSubjects, setLoadingSubjects] = useState(false);
   const [searchQuery, setSearchQuery] = useState('');
   const containerRef = useRef(null);
 
+  if (jobTitle !== prevJobTitle) {
+    setPrevJobTitle(jobTitle);
+    if (!jobTitle || !jobTitle.trim()) {
+      setSubjects(DEFAULT_SUBJECTS);
+    }
+  }
+
   // Debounced fetch of suggested subjects when job title changes
   useEffect(() => {
     if (!jobTitle || !jobTitle.trim()) {
-      setSubjects(DEFAULT_SUBJECTS);
       return;
     }
 

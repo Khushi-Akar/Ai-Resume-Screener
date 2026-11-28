@@ -1,17 +1,12 @@
-import React, { useState, useEffect } from 'react';
+import { useState, useEffect, useCallback } from 'react';
 import { getLeaderboard } from '../api/client';
 
 export default function Leaderboard() {
   const [data, setData] = useState([]);
   const [loading, setLoading] = useState(true);
 
-  useEffect(() => {
-    fetchLeaderboard();
-  }, []);
-
-  const fetchLeaderboard = async () => {
+  const fetchLeaderboard = useCallback(async () => {
     try {
-      setLoading(true);
       const leaderboard = await getLeaderboard();
       setData(leaderboard);
     } catch (err) {
@@ -19,6 +14,15 @@ export default function Leaderboard() {
     } finally {
       setLoading(false);
     }
+  }, []);
+
+  useEffect(() => {
+    fetchLeaderboard();
+  }, [fetchLeaderboard]);
+
+  const handleRefresh = () => {
+    setLoading(true);
+    fetchLeaderboard();
   };
 
   return (
@@ -31,7 +35,7 @@ export default function Leaderboard() {
           <p className="text-sm text-gray-500 mt-0.5">Top 10 users ranked by total correct answers and speed.</p>
         </div>
         <button 
-          onClick={fetchLeaderboard}
+          onClick={handleRefresh}
           className="text-xs font-medium text-blue-600 hover:text-blue-700 bg-blue-50 px-3 py-1.5 rounded-lg border border-blue-100 transition"
         >
           🔄 Refresh

@@ -1,6 +1,6 @@
-import React, { useState } from 'react';
+import { useState } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { Check, Copy, ChevronDown, ChevronUp, Sparkles, FileText, AlertCircle, Quote } from 'lucide-react';
+import { Check, Copy, ChevronDown, ChevronUp, Sparkles, AlertCircle, Quote } from 'lucide-react';
 
 function ScoreRing({ value, strokeColor, size = 90 }) {
   const stroke = 7;

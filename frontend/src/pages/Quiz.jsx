@@ -1,19 +1,15 @@
-import React, { useState, useEffect, useRef, useCallback } from 'react';
-import { useNavigate } from 'react-router-dom';
+import { useState, useEffect, useRef, useCallback } from 'react';
 import { createSubjectQuiz, submitQuizBatch } from '../api/client';
-import { useDraft } from '../context/DraftContext';
+import { useDraft } from '../context/useDraft';
 
 import QuizIntake from '../components/quiz/QuizIntake';
 import QuizLoader from '../components/quiz/QuizLoader';
 import QuizQuestionCard from '../components/quiz/QuizQuestionCard';
-import QuizFeedbackPanel from '../components/quiz/QuizFeedbackPanel';
 import QuizResults from '../components/quiz/QuizResults';
 import QuizNavigator from '../components/quiz/QuizNavigator';
 import SubmitConfirmationModal from '../components/quiz/SubmitConfirmationModal';
 
 export default function Quiz() {
-  const navigate = useNavigate();
-
   const {
     draftQuizJobTitle,
     setDraftQuizJobTitle,
@@ -38,24 +34,62 @@ export default function Quiz() {
     clearDraft,
   } = useDraft();
 
+  const isRestoringDraft = Boolean(draftSourcePath && draftSourcePath.startsWith('/quiz'));
+
   // Intake States
-  const [jobTitle, setJobTitle] = useState('');
-  const [selectedSubjects, setSelectedSubjects] = useState([]);
+  const [jobTitle, setJobTitle] = useState(() =>
+    isRestoringDraft && draftQuizJobTitle ? draftQuizJobTitle : ''
+  );
+  const [selectedSubjects, setSelectedSubjects] = useState(() =>
+    isRestoringDraft && draftQuizSelectedSubjects && draftQuizSelectedSubjects.length > 0
+      ? draftQuizSelectedSubjects
+      : []
+  );
 
   // Quiz States
-  const [questions, setQuestions] = useState([]);
-  const [currentIndex, setCurrentIndex] = useState(0);
-  const [answers, setAnswers] = useState({});
-  const [results, setResults] = useState({});
-  const [phase, setPhase] = useState('intake'); // intake | loading | question | done
-  const [totalTimeLeft, setTotalTimeLeft] = useState(0);
+  const [questions, setQuestions] = useState(() =>
+    isRestoringDraft && draftQuizQuestions && draftQuizQuestions.length > 0
+      ? draftQuizQuestions
+      : []
+  );
+  const [currentIndex, setCurrentIndex] = useState(() =>
+    isRestoringDraft && draftQuizCurrentIndex ? draftQuizCurrentIndex : 0
+  );
+  const [answers, setAnswers] = useState(() =>
+    isRestoringDraft && draftQuizAnswers && Object.keys(draftQuizAnswers).length > 0
+      ? draftQuizAnswers
+      : {}
+  );
+  const [results, setResults] = useState(() =>
+    isRestoringDraft && draftQuizResults && Object.keys(draftQuizResults).length > 0
+      ? draftQuizResults
+      : {}
+  );
+  const [phase, setPhase] = useState(() =>
+    isRestoringDraft && draftQuizPhase ? draftQuizPhase : 'intake'
+  ); // intake | loading | question | done
+  const [totalTimeLeft, setTotalTimeLeft] = useState(() =>
+    isRestoringDraft && draftQuizTotalTimeLeft ? draftQuizTotalTimeLeft : 0
+  );
   const [selectedOption, setSelectedOption] = useState('');
   const [errorMsg, setErrorMsg] = useState('');
   const [showConfirmModal, setShowConfirmModal] = useState(false);
   const [confirmModalUnansweredCount, setConfirmModalUnansweredCount] = useState(0);
 
   // Non-linear navigator states
-  const [questionStatuses, setQuestionStatuses] = useState({});
+  const [questionStatuses, setQuestionStatuses] = useState(() => {
+    if (isRestoringDraft && draftQuizQuestionStatuses && Object.keys(draftQuizQuestionStatuses).length > 0) {
+      return draftQuizQuestionStatuses;
+    }
+    if (isRestoringDraft && draftQuizQuestions && draftQuizQuestions.length > 0) {
+      const initial = {};
+      draftQuizQuestions.forEach((q) => {
+        initial[q.id] = 'unvisited';
+      });
+      return initial;
+    }
+    return {};
+  });
   const [questionTimes, setQuestionTimes] = useState({});
 
   // Refs for tracking timer details
@@ -108,45 +142,12 @@ export default function Quiz() {
     setDraftQuizQuestionStatuses(questionStatuses);
   }, [questionStatuses, setDraftQuizQuestionStatuses]);
 
-  // Initialize statuses when questions are generated or loaded
-  useEffect(() => {
-    if (questions.length > 0 && Object.keys(questionStatuses).length === 0) {
-      const initial = {};
-      questions.forEach((q) => {
-        initial[q.id] = 'unvisited';
-      });
-      setQuestionStatuses(initial);
-    }
-  }, [questions, questionStatuses]);
-
-  // Restore draft on mount if applicable
+  // Clear draft source path after restoring into initial state
   useEffect(() => {
     if (draftSourcePath && draftSourcePath.startsWith('/quiz')) {
-      if (draftQuizJobTitle) setJobTitle(draftQuizJobTitle);
-      if (draftQuizSelectedSubjects && draftQuizSelectedSubjects.length > 0) setSelectedSubjects(draftQuizSelectedSubjects);
-      if (draftQuizQuestions && draftQuizQuestions.length > 0) setQuestions(draftQuizQuestions);
-      if (draftQuizCurrentIndex) setCurrentIndex(draftQuizCurrentIndex);
-      if (draftQuizAnswers && Object.keys(draftQuizAnswers).length > 0) setAnswers(draftQuizAnswers);
-      if (draftQuizResults && Object.keys(draftQuizResults).length > 0) setResults(draftQuizResults);
-      if (draftQuizPhase) setPhase(draftQuizPhase);
-      if (draftQuizTotalTimeLeft) setTotalTimeLeft(draftQuizTotalTimeLeft);
-      if (draftQuizQuestionStatuses && Object.keys(draftQuizQuestionStatuses).length > 0) setQuestionStatuses(draftQuizQuestionStatuses);
-      
       setDraftSourcePath(null);
     }
-  }, [
-    draftSourcePath,
-    draftQuizJobTitle,
-    draftQuizSelectedSubjects,
-    draftQuizQuestions,
-    draftQuizCurrentIndex,
-    draftQuizAnswers,
-    draftQuizResults,
-    draftQuizPhase,
-    draftQuizTotalTimeLeft,
-    draftQuizQuestionStatuses,
-    setDraftSourcePath
-  ]);
+  }, [draftSourcePath, setDraftSourcePath]);
 
   // Clear draft on successful completion
   useEffect(() => {
@@ -160,18 +161,11 @@ export default function Quiz() {
 
   // Perceived loading step updates
   useEffect(() => {
-    let interval = null;
-    if (phase === 'loading') {
-      setLoaderStepIdx(0);
-      interval = setInterval(() => {
-        setLoaderStepIdx((prev) => (prev < 4 ? prev + 1 : prev));
-      }, 5000);
-    } else {
-      setLoaderStepIdx(0);
-    }
-    return () => {
-      if (interval) clearInterval(interval);
-    };
+    if (phase !== 'loading') return;
+    const interval = setInterval(() => {
+      setLoaderStepIdx((prev) => (prev < 4 ? prev + 1 : prev));
+    }, 5000);
+    return () => clearInterval(interval);
   }, [phase]);
 
   // Dynamic initialization of the subject-based quiz
@@ -179,6 +173,7 @@ export default function Quiz() {
     if (!jobTitle || selectedSubjects.length === 0) return;
     
     try {
+      setLoaderStepIdx(0);
       setPhase('loading');
       setErrorMsg('');
       
@@ -227,6 +222,54 @@ export default function Quiz() {
     }
   }, [phase, currentIndex, questions]);
 
+  const submitAllAndFinish = useCallback(async (currentAnswers, currentTimes) => {
+    setLoaderStepIdx(0);
+    setPhase('loading');
+    
+    try {
+      const answersList = questions.map((q) => ({
+        question_id: q.id,
+        user_answer: currentAnswers[q.id] || "I'd like to skip this question.",
+        time_taken_seconds: Math.max(currentTimes[q.id] || 0, 1)
+      }));
+
+      const response = await submitQuizBatch(answersList);
+      
+      const newResults = {};
+      if (response && response.results) {
+        response.results.forEach((item) => {
+          newResults[item.question_id] = {
+            is_correct: item.is_correct,
+            correct_answer: item.correct_answer,
+            explanation: item.explanation,
+            user_answer: item.user_answer,
+            time_taken_seconds: item.time_taken_seconds
+          };
+        });
+      }
+
+      setResults(newResults);
+      setPhase('done');
+      clearDraft();
+    } catch (err) {
+      console.error("Critical error during quiz submission:", err);
+      // Fallback
+      const newResults = {};
+      questions.forEach((q) => {
+        newResults[q.id] = {
+          is_correct: false,
+          correct_answer: q.correct_answer || 'N/A',
+          explanation: 'Could not connect to backend grading service.',
+          user_answer: currentAnswers[q.id] || "I'd like to skip this question.",
+          time_taken_seconds: Math.max(currentTimes[q.id] || 0, 1)
+        };
+      });
+      setResults(newResults);
+      setPhase('done');
+      clearDraft();
+    }
+  }, [questions, clearDraft]);
+
   // Overall countdown timer loop
   useEffect(() => {
     let interval = null;
@@ -255,7 +298,7 @@ export default function Quiz() {
     return () => {
       if (interval) clearInterval(interval);
     };
-  }, [phase, questions.length, currentIndex]);
+  }, [phase, questions, currentIndex, submitAllAndFinish]);
 
   const recordTimeForQuestion = (qId) => {
     if (currentQuestionStartTimeRef.current) {
@@ -349,53 +392,6 @@ export default function Quiz() {
     setQuestionStatuses(prev => ({ ...prev, [currentQuestion.id]: 'skipped' }));
 
     advanceToNextUnvisited();
-  };
-
-  const submitAllAndFinish = async (currentAnswers, currentTimes) => {
-    setPhase('loading');
-    
-    try {
-      const answersList = questions.map((q) => ({
-        question_id: q.id,
-        user_answer: currentAnswers[q.id] || "I'd like to skip this question.",
-        time_taken_seconds: Math.max(currentTimes[q.id] || 0, 1)
-      }));
-
-      const response = await submitQuizBatch(answersList);
-      
-      const newResults = {};
-      if (response && response.results) {
-        response.results.forEach((item) => {
-          newResults[item.question_id] = {
-            is_correct: item.is_correct,
-            correct_answer: item.correct_answer,
-            explanation: item.explanation,
-            user_answer: item.user_answer,
-            time_taken_seconds: item.time_taken_seconds
-          };
-        });
-      }
-
-      setResults(newResults);
-      setPhase('done');
-      clearDraft();
-    } catch (err) {
-      console.error("Critical error during quiz submission:", err);
-      // Fallback
-      const newResults = {};
-      questions.forEach((q) => {
-        newResults[q.id] = {
-          is_correct: false,
-          correct_answer: q.correct_answer || 'N/A',
-          explanation: 'Could not connect to backend grading service.',
-          user_answer: currentAnswers[q.id] || "I'd like to skip this question.",
-          time_taken_seconds: Math.max(currentTimes[q.id] || 0, 1)
-        };
-      });
-      setResults(newResults);
-      setPhase('done');
-      clearDraft();
-    }
   };
 
   const executeSubmission = () => {

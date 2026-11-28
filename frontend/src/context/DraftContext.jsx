@@ -1,6 +1,5 @@
-import { createContext, useContext, useState } from 'react';
-
-const DraftContext = createContext(null);
+import { useState } from 'react';
+import { DraftContext } from './useDraft';
 
 export function DraftProvider({ children }) {
   const [draftResumeFile, setDraftResumeFile] = useState(null);
@@ -76,12 +75,4 @@ export function DraftProvider({ children }) {
       {children}
     </DraftContext.Provider>
   );
-}
-
-export function useDraft() {
-  const context = useContext(DraftContext);
-  if (!context) {
-    throw new Error('useDraft must be used within a DraftProvider');
-  }
-  return context;
 }

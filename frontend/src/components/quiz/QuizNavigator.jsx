@@ -1,4 +1,3 @@
-import React from 'react';
 import { Clock, Send } from 'lucide-react';
 
 export default function QuizNavigator({

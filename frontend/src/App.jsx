@@ -1,26 +1,28 @@
+import { lazy, Suspense, useEffect } from 'react';
 import { BrowserRouter, Routes, Route, useNavigate } from 'react-router-dom';
 import { Sun, Moon } from 'lucide-react';
 import { useTheme } from './hooks/useTheme';
-import Upload from './pages/Upload';
 import ToolsMenu from './components/ToolsMenu';
-import TailorPage from './pages/TailorPage';
-import Dashboard from './pages/Dashboard';
 import Home from './pages/Home';
-import ConversationalInterview from './pages/Interview';
-import InterviewPrep from './pages/InterviewPrep';
-import InterviewReview from './pages/InterviewReview';
-import Login from './pages/Login';
-import Register from './pages/Register';
 import RequireAuth from './components/RequireAuth';
-import Quiz from './pages/Quiz';
-import Leaderboard from './pages/Leaderboard';
-import ResumeHistory from './pages/ResumeHistory';
-import AdminDashboard from './pages/AdminDashboard';
-import Settings from './pages/Settings';
 import ErrorBoundary from './components/ErrorBoundary';
-import { DraftProvider, useDraft } from './context/DraftContext';
+import { DraftProvider } from './context/DraftContext';
+import { useDraft } from './context/useDraft';
 import { setClientRedirectHandler } from './api/client';
-import { useEffect } from 'react';
+
+const Upload = lazy(() => import('./pages/Upload'));
+const TailorPage = lazy(() => import('./pages/TailorPage'));
+const InterviewPrep = lazy(() => import('./pages/InterviewPrep'));
+const Dashboard = lazy(() => import('./pages/Dashboard'));
+const ConversationalInterview = lazy(() => import('./pages/Interview'));
+const InterviewReview = lazy(() => import('./pages/InterviewReview'));
+const Quiz = lazy(() => import('./pages/Quiz'));
+const Leaderboard = lazy(() => import('./pages/Leaderboard'));
+const ResumeHistory = lazy(() => import('./pages/ResumeHistory'));
+const AdminDashboard = lazy(() => import('./pages/AdminDashboard'));
+const Settings = lazy(() => import('./pages/Settings'));
+const Login = lazy(() => import('./pages/Login'));
+const Register = lazy(() => import('./pages/Register'));
 
 function ClientRedirectSync() {
   const navigate = useNavigate();
@@ -41,7 +43,6 @@ function ClientRedirectSync() {
 function App() {
   const { theme, toggleTheme } = useTheme();
   const token = typeof window !== 'undefined' ? localStorage.getItem('authToken') : null;
-  const latestSessionId = typeof window !== 'undefined' ? localStorage.getItem('latestSessionId') : null;
   
   // Parse is_admin status from JWT client-side
   let isAdmin = false;
@@ -56,7 +57,9 @@ function App() {
           .join('')
       );
       isAdmin = !!JSON.parse(jsonPayload).is_admin;
-    } catch (e) {}
+    } catch {
+      // ignore invalid token payload
+    }
   }
 
   return (
@@ -116,23 +119,31 @@ function App() {
           {/* Pages */}
           <main className="max-w-7xl mx-auto px-6 py-8">
             <ErrorBoundary>
-              <Routes>
-                <Route path="/" element={<RequireAuth><Home /></RequireAuth>} />
-                <Route path="/upload" element={<RequireAuth><Upload /></RequireAuth>} />
-                <Route path="/tailor" element={<RequireAuth><TailorPage /></RequireAuth>} />
-                <Route path="/interview-prep" element={<RequireAuth><InterviewPrep /></RequireAuth>} />
-                <Route path="/login" element={<Login />} />
-                <Route path="/register" element={<Register />} />
-                <Route path="/dashboard/:sessionId" element={<RequireAuth><Dashboard /></RequireAuth>} />
-                <Route path="/interview/:sessionId" element={<RequireAuth><ConversationalInterview /></RequireAuth>} />
-                <Route path="/interview-review/:sessionId" element={<RequireAuth><InterviewReview /></RequireAuth>} />
-                <Route path="/quiz" element={<RequireAuth><Quiz /></RequireAuth>} />
-                <Route path="/quiz/:sessionId" element={<RequireAuth><Quiz /></RequireAuth>} />
-                <Route path="/leaderboard" element={<RequireAuth><Leaderboard /></RequireAuth>} />
-                <Route path="/history" element={<RequireAuth><ResumeHistory /></RequireAuth>} />
-                <Route path="/admin" element={<RequireAuth><AdminDashboard /></RequireAuth>} />
-                <Route path="/settings" element={<RequireAuth><Settings /></RequireAuth>} />
-              </Routes>
+              <Suspense
+                fallback={
+                  <div className="flex items-center justify-center py-20 text-sm font-medium text-gray-500 dark:text-gray-400">
+                    Loading...
+                  </div>
+                }
+              >
+                <Routes>
+                  <Route path="/" element={<RequireAuth><Home /></RequireAuth>} />
+                  <Route path="/upload" element={<RequireAuth><Upload /></RequireAuth>} />
+                  <Route path="/tailor" element={<RequireAuth><TailorPage /></RequireAuth>} />
+                  <Route path="/interview-prep" element={<RequireAuth><InterviewPrep /></RequireAuth>} />
+                  <Route path="/login" element={<Login />} />
+                  <Route path="/register" element={<Register />} />
+                  <Route path="/dashboard/:sessionId" element={<RequireAuth><Dashboard /></RequireAuth>} />
+                  <Route path="/interview/:sessionId" element={<RequireAuth><ConversationalInterview /></RequireAuth>} />
+                  <Route path="/interview-review/:sessionId" element={<RequireAuth><InterviewReview /></RequireAuth>} />
+                  <Route path="/quiz" element={<RequireAuth><Quiz /></RequireAuth>} />
+                  <Route path="/quiz/:sessionId" element={<RequireAuth><Quiz /></RequireAuth>} />
+                  <Route path="/leaderboard" element={<RequireAuth><Leaderboard /></RequireAuth>} />
+                  <Route path="/history" element={<RequireAuth><ResumeHistory /></RequireAuth>} />
+                  <Route path="/admin" element={<RequireAuth><AdminDashboard /></RequireAuth>} />
+                  <Route path="/settings" element={<RequireAuth><Settings /></RequireAuth>} />
+                </Routes>
+              </Suspense>
             </ErrorBoundary>
           </main>
         </div>

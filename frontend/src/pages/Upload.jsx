@@ -1,7 +1,7 @@
 import { useState, useEffect } from "react";
 import { useNavigate, useLocation } from "react-router-dom";
 import { uploadAndAtsCheck } from "../api/client";
-import { useDraft } from "../context/DraftContext";
+import { useDraft } from "../context/useDraft";
 import FileDropzone from "../components/FileDropzone";
 import AnalysisStepper from "../components/AnalysisStepper";
 import "./UploadPage.css";
@@ -33,19 +33,20 @@ export default function UploadPage() {
     clearDraft,
   } = useDraft();
 
-  const [file, setFile] = useState(null);
+  const [file, setFile] = useState(() =>
+    draftSourcePath === location.pathname && draftResumeFile ? draftResumeFile : null
+  );
   const [fileError, setFileError] = useState("");
   const [submitting, setSubmitting] = useState(false);
   const [errorMsg, setErrorMsg] = useState("");
   const [attempted, setAttempted] = useState(false);
 
-  // Restore draft on mount if applicable
+  // Clear draft on mount after restoring into initial state
   useEffect(() => {
     if (draftSourcePath === location.pathname) {
-      if (draftResumeFile) setFile(draftResumeFile);
       clearDraft();
     }
-  }, [draftSourcePath, location.pathname, draftResumeFile, clearDraft]);
+  }, [draftSourcePath, location.pathname, clearDraft]);
 
   const requiredMet = Boolean(file);
 

@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import { useState, useEffect, useCallback } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { 
   BarChart, Bar, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer,
@@ -11,10 +11,6 @@ const COLORS = ['#EF4444', '#F59E0B', '#3B82F6', '#10B981']; // Red, Orange, Blu
 
 export default function AdminDashboard() {
   const navigate = useNavigate();
-  const [data, setData] = useState(null);
-  const [loading, setLoading] = useState(true);
-  const [error, setError] = useState('');
-
   // Helper to check is_admin from token
   const checkIsAdmin = () => {
     const token = localStorage.getItem('authToken');
@@ -36,20 +32,14 @@ export default function AdminDashboard() {
   };
 
   const isAdmin = checkIsAdmin();
+  const [data, setData] = useState(null);
+  const [loading, setLoading] = useState(isAdmin);
+  const [error, setError] = useState('');
 
-  useEffect(() => {
-    if (isAdmin) {
-      fetchAnalytics();
-    } else {
-      setLoading(false);
-    }
-  }, [isAdmin]);
-
-  const fetchAnalytics = async () => {
+  const fetchAnalytics = useCallback(async () => {
     try {
-      setLoading(true);
-      setError('');
       const analyticsData = await getAdminAnalytics();
+      setError('');
       setData(analyticsData);
     } catch (err) {
       console.error(err);
@@ -57,6 +47,18 @@ export default function AdminDashboard() {
     } finally {
       setLoading(false);
     }
+  }, []);
+
+  useEffect(() => {
+    if (isAdmin) {
+      fetchAnalytics();
+    }
+  }, [isAdmin, fetchAnalytics]);
+
+  const handleRetry = () => {
+    setLoading(true);
+    setError('');
+    fetchAnalytics();
   };
 
   if (!isAdmin) {
@@ -92,7 +94,7 @@ export default function AdminDashboard() {
         <p className="text-red-500 font-semibold">Error Loading Analytics</p>
         <p className="text-xs text-gray-400 mt-1">{error}</p>
         <button
-          onClick={fetchAnalytics}
+          onClick={handleRetry}
           className="mt-4 bg-gray-50 border border-gray-200 text-gray-700 px-4 py-2 rounded-xl text-sm font-semibold hover:bg-gray-100"
         >
           Retry
@@ -198,7 +200,7 @@ export default function AdminDashboard() {
                     paddingAngle={3}
                     dataKey="value"
                   >
-                    {score_distribution.map((entry, index) => (
+                    {[...score_distribution.keys()].map((index) => (
                       <Cell key={`cell-${index}`} fill={COLORS[index % COLORS.length]} />
                     ))}
                   </Pie>

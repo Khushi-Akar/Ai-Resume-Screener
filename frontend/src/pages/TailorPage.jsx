@@ -2,7 +2,7 @@ import { useState, useRef, useEffect } from "react";
 import { useLocation } from "react-router-dom";
 import { uploadAndScore, uploadForTailoring, tailorForJD, downloadTailoredResume } from "../api/client";
 import { Sun, Moon } from "lucide-react";
-import { useDraft } from "../context/DraftContext";
+import { useDraft } from "../context/useDraft";
 import { useTheme } from "../hooks/useTheme";
 
 import TailorMarketingHero from "../components/tailor/TailorMarketingHero";
@@ -30,10 +30,17 @@ export default function TailorPage() {
     clearDraft,
   } = useDraft();
 
-  const [jobTitle, setJobTitle] = useState("");
-  const [file, setFile] = useState(null);
+  const isRestoringDraft = draftSourcePath === location.pathname;
+  const [jobTitle, setJobTitle] = useState(() =>
+    isRestoringDraft && draftJobTitle ? draftJobTitle : ""
+  );
+  const [file, setFile] = useState(() =>
+    isRestoringDraft && draftResumeFile ? draftResumeFile : null
+  );
   const [fileError, setFileError] = useState("");
-  const [jobDescription, setJobDescription] = useState("");
+  const [jobDescription, setJobDescription] = useState(() =>
+    isRestoringDraft && draftJobDescription ? draftJobDescription : ""
+  );
   const [submitting, setSubmitting] = useState(false);
   const [stage, setStage] = useState("");
   const [errorMsg, setErrorMsg] = useState("");
@@ -43,21 +50,19 @@ export default function TailorPage() {
   const [jdPasteMode, setJdPasteMode] = useState(false);
   const [jdFileName, setJdFileName] = useState("");
   const [showJdWarning, setShowJdWarning] = useState(true);
-  const [path, setPath] = useState("check-fit");
+  const [path, setPath] = useState(() =>
+    isRestoringDraft && draftMode ? draftMode : "check-fit"
+  );
   const [submittingTailor, setSubmittingTailor] = useState(false);
   const [sessionId, setSessionId] = useState(null);
   const fileInputJdRef = useRef(null);
 
-  // Restore draft on mount if applicable
+  // Clear draft on mount after restoring into initial state
   useEffect(() => {
     if (draftSourcePath === location.pathname) {
-      if (draftResumeFile) setFile(draftResumeFile);
-      if (draftJobTitle) setJobTitle(draftJobTitle);
-      if (draftJobDescription) setJobDescription(draftJobDescription);
-      if (draftMode) setPath(draftMode);
       clearDraft();
     }
-  }, [draftSourcePath, location.pathname, draftResumeFile, draftJobTitle, draftJobDescription, draftMode, clearDraft]);
+  }, [draftSourcePath, location.pathname, clearDraft]);
 
   const requiredMet = path === "check-fit"
     ? Boolean(jobTitle) && Boolean(file)

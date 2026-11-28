@@ -14,8 +14,6 @@ import CameraGate from '../components/CameraGate';
 import { startConversation, respondToConversation, evaluateConversation } from '../api/client';
 
 import {
-  ThumbsUp,
-  ThumbsDown,
   AlertCircle,
   Loader2,
   Mic,
@@ -55,8 +53,14 @@ const MAX_VOICE_RECONNECT_RETRIES = 3; // Max silent reconnect attempts for spee
 
 // ── Typewriter ────────────────────────────────────────────────────────────────
 function TypewriterText({ text, onDone, speed = 25 }) {
+  const [prevText, setPrevText] = useState(text);
   const [shown, setShown] = useState('');
   const onDoneRef = useRef(onDone);
+
+  if (text !== prevText) {
+    setPrevText(text);
+    setShown('');
+  }
 
   // Keep the ref updated with the latest onDone callback
   useEffect(() => {
@@ -65,12 +69,10 @@ function TypewriterText({ text, onDone, speed = 25 }) {
 
   useEffect(() => {
     if (!text) {
-      setShown('');
       onDoneRef.current?.();
       return;
     }
 
-    setShown('');
     let idx = 0;
     const interval = setInterval(() => {
       idx++;
@@ -775,7 +777,7 @@ export default function ConversationalInterview() {
   const [currentQ, setCurrentQ]         = useState(null);
   const [typedAnswer, setTypedAnswer]   = useState('');
   const [qNumber, setQNumber]           = useState(0);
-  const [history, setHistory]           = useState([]);
+  const [, setHistory]                  = useState([]);
   const [loaderStepIdx, setLoaderStepIdx] = useState(0);
   const [error, setError]               = useState('');
 
@@ -799,7 +801,7 @@ export default function ConversationalInterview() {
   // --- Voice Mode State and Refs ---
   const [isSpeaking, setIsSpeaking]     = useState(false);
   const [isListening, setIsListening]   = useState(false);
-  const [voiceStatus, setVoiceStatus]   = useState('idle'); // 'idle' | 'speaking' | 'listening' | 'error'
+  const [, setVoiceStatus]              = useState('idle'); // 'idle' | 'speaking' | 'listening' | 'error'
   const [voiceError, setVoiceError]     = useState('');
 
   const synthesisUtteranceRef = useRef(null);
@@ -815,6 +817,7 @@ export default function ConversationalInterview() {
   const reconnectTimeoutRef   = useRef(null);
   const voiceErrorTimeoutRef  = useRef(null);
   const handleSubmitRef       = useRef(null);
+  const startListeningRef     = useRef(null);
   const conversationStartedRef        = useRef(false);
   const startConversationCallCountRef = useRef(0);
   const startListeningCallCountRef    = useRef(0);
@@ -837,7 +840,9 @@ export default function ConversationalInterview() {
           recognitionRef.current.onerror = null;
           recognitionRef.current.onresult = null;
           recognitionRef.current.abort();
-        } catch (e) {}
+        } catch {
+          // ignore speech recognition abort errors
+        }
         recognitionRef.current = null;
       }
       if (speechTimeoutRef.current) {
@@ -859,20 +864,14 @@ export default function ConversationalInterview() {
   }, []);
 
   const integrityScore = Math.max(0, 100 - violations.length * 12);
-  const wordCount = typedAnswer.trim() ? typedAnswer.trim().split(/\s+/).filter(Boolean).length : 0;
 
   // Cycle loading messages during interview preparation
   useEffect(() => {
-    let interval;
-    if (phase === PHASE.SUBMITTING && !currentQ) {
-      setLoaderStepIdx(0);
-      interval = setInterval(() => {
-        setLoaderStepIdx(prev => (prev < 5 ? prev + 1 : 0));
-      }, 2500);
-    }
-    return () => {
-      if (interval) clearInterval(interval);
-    };
+    if (phase !== PHASE.SUBMITTING || currentQ) return;
+    const interval = setInterval(() => {
+      setLoaderStepIdx(prev => (prev < 5 ? prev + 1 : 0));
+    }, 2500);
+    return () => clearInterval(interval);
   }, [phase, currentQ]);
 
   // ── Tab detection ──────────────────────────────────────────────────────────
@@ -965,7 +964,9 @@ export default function ConversationalInterview() {
       try {
         recognitionRef.current.onend = null;
         recognitionRef.current.abort();
-      } catch (e) {}
+      } catch {
+        // ignore speech recognition abort errors
+      }
       recognitionRef.current = null;
     }
     isListeningRef.current = false;
@@ -973,10 +974,6 @@ export default function ConversationalInterview() {
     setIsListening(false);
     setVoiceStatus('idle');
   }, []);
-
-  const handleStopAll = useCallback(() => {
-    cleanUpAudioAndSpeech();
-  }, [cleanUpAudioAndSpeech]);
 
   const handleSubmit = useCallback(async (customText) => {
     cleanUpAudioAndSpeech();
@@ -1030,7 +1027,6 @@ export default function ConversationalInterview() {
   }, [typedAnswer, currentQ, sessionId, qNumber, cleanUpAudioAndSpeech]);
 
   // Keep handleSubmitRef synchronized with current handleSubmit
-  handleSubmitRef.current = handleSubmit;
   useEffect(() => {
     handleSubmitRef.current = handleSubmit;
   }, [handleSubmit]);
@@ -1083,7 +1079,9 @@ export default function ConversationalInterview() {
         recognitionRef.current.onerror = null;
         recognitionRef.current.onresult = null;
         recognitionRef.current.abort();
-      } catch (e) {}
+      } catch {
+        // ignore speech recognition abort errors
+      }
       recognitionRef.current = null;
     }
 
@@ -1150,8 +1148,6 @@ export default function ConversationalInterview() {
             console.log(`[VOICE AUTO-SUBMIT] Sustained silence of ${SILENCE_SUBMIT_DELAY_MS}ms detected. Submitting response automatically.`);
             if (handleSubmitRef.current) {
               handleSubmitRef.current(answerToSubmit);
-            } else {
-              handleSubmit(answerToSubmit);
             }
           }
         }, SILENCE_SUBMIT_DELAY_MS);
@@ -1195,7 +1191,7 @@ export default function ConversationalInterview() {
         reconnectAttemptsRef.current += 1;
         showPassiveVoiceError(`Reconnecting speech recognition (attempt ${reconnectAttemptsRef.current}/${MAX_VOICE_RECONNECT_RETRIES})...`, 2500);
         reconnectTimeoutRef.current = setTimeout(() => {
-          startListening();
+          startListeningRef.current?.();
         }, 600);
       } else {
         // All retries failed: Fallback to auto-submitting whatever was captured
@@ -1204,8 +1200,6 @@ export default function ConversationalInterview() {
           showPassiveVoiceError('Network interrupted: Submitting your spoken response...', 3000);
           if (handleSubmitRef.current) {
             handleSubmitRef.current(fallbackAnswer);
-          } else {
-            handleSubmit(fallbackAnswer);
           }
         } else {
           showPassiveVoiceError('Speech recognition connection error. Retrying...', 3500);
@@ -1237,7 +1231,7 @@ export default function ConversationalInterview() {
         reconnectTimeoutRef.current = setTimeout(() => {
           console.log('[SPEECH DEBUG] onend auto-restart: starting fresh recognition instance after 300ms cooldown');
           try {
-            startListening();
+            startListeningRef.current?.();
           } catch (e) {
             console.error('[DEBUG VOICE] Failed to auto-restart recognition on natural pause:', e);
           }
@@ -1260,6 +1254,10 @@ export default function ConversationalInterview() {
     }
   }, []);
 
+  useEffect(() => {
+    startListeningRef.current = startListening;
+  }, [startListening]);
+
   // FIX 4: Robust TTS playback with persistent utterance ref and safety timeout
   const speakQuestion = useCallback((text) => {
     if (!text) return;
@@ -1281,7 +1279,9 @@ export default function ConversationalInterview() {
       try {
         recognitionRef.current.onend = null;
         recognitionRef.current.abort();
-      } catch (e) {}
+      } catch {
+        // ignore speech recognition abort errors
+      }
       recognitionRef.current = null;
     }
 
@@ -1371,6 +1371,7 @@ export default function ConversationalInterview() {
     }
     conversationStartedRef.current = true;
     activeRef.current = true;
+    setLoaderStepIdx(0);
     setPhase(PHASE.SUBMITTING);
     setError('');
 

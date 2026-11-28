@@ -1,19 +1,9 @@
-import React, { useState, useEffect } from 'react';
+import { useState, useEffect, useCallback } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { getResumeHistory, getResumeDiff } from '../api/client';
 
 export default function ResumeHistory() {
   const navigate = useNavigate();
-  const [history, setHistory] = useState([]);
-  const [trend, setTrend] = useState([]);
-  const [loading, setLoading] = useState(true);
-
-  // Comparison selection
-  const [selectedIds, setSelectedIds] = useState([]); // Array of maximum 2 session IDs
-  
-  // Diff viewer state
-  const [diffData, setDiffData] = useState(null);
-  const [diffLoading, setDiffLoading] = useState(false);
 
   // Helper to decode userId from token
   const getUserIdFromToken = () => {
@@ -37,17 +27,19 @@ export default function ResumeHistory() {
 
   const userId = getUserIdFromToken();
 
-  useEffect(() => {
-    if (userId) {
-      fetchHistory();
-    } else {
-      setLoading(false);
-    }
-  }, [userId]);
+  const [history, setHistory] = useState([]);
+  const [, setTrend] = useState([]);
+  const [loading, setLoading] = useState(Boolean(userId));
 
-  const fetchHistory = async () => {
+  // Comparison selection
+  const [selectedIds, setSelectedIds] = useState([]); // Array of maximum 2 session IDs
+  
+  // Diff viewer state
+  const [diffData, setDiffData] = useState(null);
+  const [diffLoading, setDiffLoading] = useState(false);
+
+  const fetchHistory = useCallback(async () => {
     try {
-      setLoading(true);
       const data = await getResumeHistory(userId);
       setHistory(data.history || []);
       setTrend(data.score_trend || []);
@@ -56,7 +48,13 @@ export default function ResumeHistory() {
     } finally {
       setLoading(false);
     }
-  };
+  }, [userId]);
+
+  useEffect(() => {
+    if (userId) {
+      fetchHistory();
+    }
+  }, [userId, fetchHistory]);
 
   const handleSelect = (id) => {
     setSelectedIds((prev) => {

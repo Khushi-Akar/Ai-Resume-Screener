@@ -61,7 +61,19 @@ const ScoreRing = ({ score, color }) => {
 
 export default function LiveDemoWidget() {
   const [state, setState] = useState(1);
+  const [prevState, setPrevState] = useState(1);
   const [score, setScore] = useState(0);
+
+  if (state !== prevState) {
+    setPrevState(state);
+    if (state === 1 || state === 2) {
+      setScore(0);
+    } else if (state === 3) {
+      setScore(73);
+    } else if (state === 4) {
+      setScore(89);
+    }
+  }
 
   // Rotate through 4 states
   useEffect(() => {
@@ -73,9 +85,7 @@ export default function LiveDemoWidget() {
 
   // Animate score counter
   useEffect(() => {
-    if (state === 1) {
-      setScore(0);
-    } else if (state === 2) {
+    if (state === 2) {
       let start = 0;
       const end = 73;
       const duration = 1200;
@@ -103,8 +113,6 @@ export default function LiveDemoWidget() {
         setScore(start);
       }, 16);
       return () => clearInterval(timer);
-    } else if (state === 4) {
-      setScore(89);
     }
   }, [state]);
 

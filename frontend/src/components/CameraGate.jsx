@@ -51,7 +51,7 @@ function CheckRow({ label, desc, status }) {
 }
 
 // ── Main gate ─────────────────────────────────────────────────────────────────
-export default function CameraGate({ onReady, questions = [], voiceError = '' }) {
+export default function CameraGate({ onReady }) {
   const videoRef  = useRef(null);
   const streamRef = useRef(null);
   const screenStreamRef = useRef(null);

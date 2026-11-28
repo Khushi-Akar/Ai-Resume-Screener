@@ -2,11 +2,9 @@ import { useState, useRef, useEffect } from "react";
 import { useNavigate, useLocation } from "react-router-dom";
 import { uploadAndScore } from "../api/client";
 import JobTitleSelect from "../components/JobTitleSelect";
-import { useDraft } from "../context/DraftContext";
+import { useDraft } from "../context/useDraft";
 import FileDropzone from "../components/FileDropzone";
 import "./InterviewPrep.css";
-
-const MAX_FILE_BYTES = 5 * 1024 * 1024;
 
 function DocIcon({ state }) {
   const stroke = state === "done" ? "#10B981" : state === "active" ? "#F59E0B" : "#cbd5e1";
@@ -41,11 +39,18 @@ export default function InterviewPrep() {
     clearDraft,
   } = useDraft();
 
-  const [jobTitle, setJobTitle] = useState("");
-  const [file, setFile] = useState(null);
+  const isRestoringDraft = draftSourcePath === location.pathname;
+  const [jobTitle, setJobTitle] = useState(() =>
+    isRestoringDraft && draftJobTitle ? draftJobTitle : ""
+  );
+  const [file, setFile] = useState(() =>
+    isRestoringDraft && draftResumeFile ? draftResumeFile : null
+  );
   const [fileError, setFileError] = useState("");
   const [dragActive, setDragActive] = useState(false);
-  const [jobDescription, setJobDescription] = useState("");
+  const [jobDescription, setJobDescription] = useState(() =>
+    isRestoringDraft && draftJobDescription ? draftJobDescription : ""
+  );
   const [jdFileName, setJdFileName] = useState("");
   const [jdPasteMode, setJdPasteMode] = useState(true);
   const [submitting, setSubmitting] = useState(false);
@@ -62,33 +67,26 @@ export default function InterviewPrep() {
 
   const fileInputJdRef = useRef(null);
 
-  // Restore draft on mount if applicable
+  // Clear draft on mount after restoring into initial state
   useEffect(() => {
     if (draftSourcePath === location.pathname) {
-      if (draftResumeFile) setFile(draftResumeFile);
-      if (draftJobTitle) setJobTitle(draftJobTitle);
-      if (draftJobDescription) setJobDescription(draftJobDescription);
       clearDraft();
     }
-  }, [draftSourcePath, location.pathname, draftResumeFile, draftJobTitle, draftJobDescription, clearDraft]);
+  }, [draftSourcePath, location.pathname, clearDraft]);
 
   // Timed state cycle for perceived interview prep progress messages
   useEffect(() => {
-    let interval;
-    if (submitting) {
-      setLoaderStepIdx(0);
-      interval = setInterval(() => {
-        setLoaderStepIdx((prev) => (prev < loaderSteps.length - 1 ? prev + 1 : prev));
-      }, 10000);
-    } else {
-      setLoaderStepIdx(0);
-    }
+    if (!submitting) return;
+    const interval = setInterval(() => {
+      setLoaderStepIdx((prev) => (prev < loaderSteps.length - 1 ? prev + 1 : prev));
+    }, 10000);
     return () => clearInterval(interval);
   }, [submitting, loaderSteps.length]);
 
   const handleSubmit = async () => {
     setAttempted(true);
     if (!file || !jobTitle) return;
+    setLoaderStepIdx(0);
     setSubmitting(true);
     setErrorMsg("");
     try {

@@ -1,6 +1,6 @@
-import React, { useState } from 'react';
+import { useState } from 'react';
 import ReactMarkdown from 'react-markdown';
-import { HelpCircle, ChevronDown, ChevronUp, Clock, RotateCcw } from 'lucide-react';
+import { ChevronDown, ChevronUp, Clock, RotateCcw } from 'lucide-react';
 
 const getGrade = (correct, total) => {
   const ratio = total > 0 ? correct / total : 0;

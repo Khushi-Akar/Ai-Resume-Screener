@@ -1,16 +1,23 @@
-# React + Vite
+# AI Resume Screener — Frontend
 
-This template provides a minimal setup to get React working in Vite with HMR and some ESLint rules.
+React + Vite single-page web application for the AI Resume Screener platform, providing ATS parseability checks, JD-based resume tailoring, conversational mock interviews, subject quizzes, resume version history, and admin analytics.
 
-Currently, two official plugins are available:
+## Setup & Commands
 
-- [@vitejs/plugin-react](https://github.com/vitejs/vite-plugin-react/blob/main/packages/plugin-react) uses [Oxc](https://oxc.rs)
-- [@vitejs/plugin-react-swc](https://github.com/vitejs/vite-plugin-react/blob/main/packages/plugin-react-swc) uses [SWC](https://swc.rs/)
+```bash
+npm install
+npm run dev
+npm run lint
+npm run build
+```
 
-## React Compiler
+- `npm install` — Install frontend dependencies.
+- `npm run dev` — Start the Vite development server.
+- `npm run lint` — Run ESLint across the frontend source files.
+- `npm run build` — Build the production bundle into `dist/`.
 
-The React Compiler is not enabled on this template because of its impact on dev & build performances. To add it, see [this documentation](https://react.dev/learn/react-compiler/installation).
+## Environment Variables
 
-## Expanding the ESLint configuration
+Copy `.env.example` to `.env` and configure the backend API URL as needed:
 
-If you are developing a production application, we recommend using TypeScript with type-aware lint rules enabled. Check out the [TS template](https://github.com/vitejs/vite/tree/main/packages/create-vite/template-react-ts) for information on how to integrate TypeScript and [`typescript-eslint`](https://typescript-eslint.io) in your project.
+- `VITE_API_BASE_URL` — Base URL of the FastAPI backend (default in `.env.example`: `http://127.0.0.1:8000`).

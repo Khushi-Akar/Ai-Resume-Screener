@@ -1,6 +1,4 @@
-import React from 'react';
 import ReactMarkdown from 'react-markdown';
-import { HelpCircle, Clock } from 'lucide-react';
 
 const SUBJECT_COLORS = {
   'DSA': { bg: 'bg-indigo-50 dark:bg-indigo-950/20', text: 'text-indigo-700 dark:text-indigo-300', border: 'border-indigo-200 dark:border-indigo-900/50' },

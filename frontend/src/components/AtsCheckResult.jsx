@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import { useState } from 'react';
 import { useNavigate, useParams } from 'react-router-dom';
 import { CheckCircle2, AlertTriangle, XCircle, Sparkles } from 'lucide-react';
 import { downloadFixedResume } from '../api/client';
@@ -60,7 +60,6 @@ export default function AtsCheckResult({ data, onRunContentAnalysis }) {
     sections_detected = [],
     contact_info_found,
     layout_issues = [],
-    overall_pass,
     suggestions = [],
     ats_score: serverAtsScore
   } = data;
@@ -147,7 +146,7 @@ export default function AtsCheckResult({ data, onRunContentAnalysis }) {
           const text = await err.response.data.text();
           const parsed = JSON.parse(text);
           if (parsed.detail) message = parsed.detail;
-        } catch (parseErr) {
+        } catch {
           // ignore
         }
       } else if (err.response?.data?.detail) {
